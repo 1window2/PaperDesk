@@ -9,7 +9,7 @@ import { BackgroundImport } from "./js/background.js";
 import { SettingsView } from "./js/settings.js";
 import { ReadingListView } from "./js/reading.js";
 import { askText, confirmDialog, h, icon, modKey, toast } from "./js/ui.js";
-import { pdfFiles } from "./js/dnd.js";
+import { hasFiles, pdfFiles } from "./js/dnd.js";
 import { locale, setLocale, t } from "./js/i18n.js";
 import { migrateLegacy, pref, setPref } from "./js/prefs.js";
 import { shortcutKey, dialogOpen } from "./js/keyboard.js";
@@ -57,8 +57,10 @@ class App {
     });
     document.addEventListener("keydown", function (event) { self.onShortcut(event); });
     // Dropping a PDF anywhere outside a specific target imports it into the current folder.
-    document.addEventListener("dragover", function (event) { event.preventDefault(); });
+    // Only for files: dragging text (into the chat box, the search box) keeps working.
+    document.addEventListener("dragover", function (event) { if (hasFiles(event)) event.preventDefault(); });
     document.addEventListener("drop", function (event) {
+      if (!hasFiles(event)) return;
       event.preventDefault();
       var files = pdfFiles(event.dataTransfer && event.dataTransfer.files);
       if (files.length) self.importFiles(files, self.currentFolder());
@@ -112,7 +114,7 @@ class App {
 
   currentFolder() {
     var route = this.router.route;
-    if (route.name === "library" && ["all", "recent", "unfiled", "reading"].indexOf(route.scope) < 0) return route.scope;
+    if (route.name === "library" && ["all", "recent", "unfiled", "reading", "starred"].indexOf(route.scope) < 0) return route.scope;
     return null;
   }
 
@@ -184,7 +186,20 @@ class App {
   themeChanged() { this.sidebar.render(); }
   backToLibrary() { this.router.go(this.lastLibrary || "/library"); }
   search(query) { this.router.go(query ? "/library?q=" + encodeURIComponent(query) : "/library"); }
-  openDocument(id, page) { this.router.go("/reader?id=" + id + (page && page > 1 ? "&page=" + page : "")); }
+  // page: a specific page (a search hit, even on page 1); without it the paper reopens where it was left.
+  openDocument(id, page) { this.router.go("/reader?id=" + id + (page ? "&page=" + page : "")); }
+
+  async addByIdentifier(folderId) {
+    var identifier = await askText({ title: t("arXiv·DOI로 논문 추가"), placeholder: t("예: 2401.12345, arxiv.org/abs/…, 10.1145/…"),
+      message: t("arXiv에 있으면 arXiv에서, 아니면 공개된 오픈 액세스 사본에서 PDF를 받아요."), confirm: t("추가") });
+    if (!identifier) return;
+    toast(t("PDF를 찾는 중…"));
+    try {
+      var result = await this.store.addByIdentifier(identifier, folderId);
+      toast(result.created ? t("'{title}'을(를) 서재에 넣었어요", { title: result.document.title }) : t("이미 서재에 있는 논문이에요: {title}", { title: result.document.title }));
+      if (result.created) this.background.add([result.document.id], !folderId);
+    } catch (error) { toast(error.message, true); }
+  }
 
   // ---- files ----
   pickFiles(folderId) {

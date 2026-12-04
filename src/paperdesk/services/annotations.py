@@ -60,9 +60,10 @@ class AnnotationService:
             raise NotFound(_("표시를 찾지 못했어요."))
         if color is not None and color not in COLORS:
             raise InvalidInput(_("알 수 없는 색이에요."))
-        updated = Annotation(**{**current.__dict__, "color": color or current.color,
-                                "note": current.note if note is None else str(note)[:8000],
-                                "kind": "note" if (note or current.note) else current.kind})
+        text = current.note if note is None else str(note)[:8000]
+        # A note emptied by the user leaves a plain highlight; an untouched note keeps the annotation's kind.
+        kind = current.kind if note is None else ("note" if text.strip() else "highlight")
+        updated = Annotation(**{**current.__dict__, "color": color or current.color, "note": text, "kind": kind})
         self._repository.update(updated)
         return updated
 

@@ -1,8 +1,9 @@
 import json
 import unittest
 
-from paperdesk.domain.errors import InvalidInput
+from paperdesk.domain.errors import InvalidInput, ProviderUnavailable
 from paperdesk.ports.downloads import FileDownloader
+from paperdesk.ports.scholarly import ScholarlyIndex
 
 from .helpers import build_app, make_pdf
 
@@ -58,8 +59,20 @@ class ReadingListTests(unittest.TestCase):
                                        source_doc_id=self.source.id)
         _, document = self.app.reading.attach_pdf(item.id, "resnet.pdf", make_pdf(["ResNet"]), "")
         self.assertIsNone(document.folder_id)
-        with self.assertRaises(InvalidInput):
+        with self.assertRaises(ProviderUnavailable):  # the fake downloader answers the lookups with a PDF: a failure
             self.app.reading.fetch_arxiv_pdf(item.id)
+
+    def test_no_public_pdf_found(self):
+        class Unknown(ScholarlyIndex):
+            def lookup(self, **kwargs):
+                return None
+        app, tmp = build_app(downloader=self.downloader, scholarly=Unknown())
+        try:
+            item, _ = app.reading.add("Kaiming He et al. Deep residual learning for image recognition. CVPR 2016.")
+            with self.assertRaises(InvalidInput):
+                app.reading.fetch_pdf(item.id)
+        finally:
+            tmp.cleanup()
 
     def test_deleting_source_paper_keeps_item(self):
         item, _ = self.app.reading.add(ATTENTION, source_doc_id=self.source.id)

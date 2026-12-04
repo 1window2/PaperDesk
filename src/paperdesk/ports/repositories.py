@@ -19,7 +19,12 @@ class DocumentRepository(ABC):
     def list(self) -> list[Document]: ...
 
     @abstractmethod
-    def update(self, document: Document) -> None: ...
+    def update(self, document: Document) -> None:
+        """Write the document's details. Reading state (last_page, status, starred, tags) is left as stored."""
+
+    @abstractmethod
+    def set_fields(self, doc_id: str, **fields) -> None:
+        """Change reading state only: any of last_page, status, starred, tags."""
 
     @abstractmethod
     def delete(self, doc_id: str) -> None: ...
@@ -121,6 +126,16 @@ class ConversationRepository(ABC):
 
     @abstractmethod
     def delete(self, doc_id: str) -> None: ...
+
+
+class GlossaryRepository(ABC):
+    """Fixed renderings of terms, one list per translation language."""
+
+    @abstractmethod
+    def list(self, language: str) -> list[tuple[str, str]]: ...
+
+    @abstractmethod
+    def replace(self, language: str, entries: list[tuple[str, str]]) -> None: ...
 
 
 class PreferenceRepository(ABC):

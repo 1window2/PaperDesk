@@ -15,12 +15,21 @@ export class Sidebar {
 
   render() {
     var app = this.app, route = app.router.route, self = this;
+    // The sidebar redraws whenever the library changes (an import, a details lookup). Text being typed, and the focus,
+    // move to the new search box instead of being reset.
+    var old = this.searchInput, typing = !!old && document.activeElement === old;
     var input = h("input", {
-      type: "search", placeholder: t("논문 검색"), value: route.name === "library" ? route.query : this.searchValue,
+      type: "search", placeholder: t("논문 검색"), value: typing ? old.value : route.name === "library" ? route.query : this.searchValue,
       "aria-label": t("논문 검색"),
       onkeydown: function (event) {
         if (event.key === "Enter" && !event.isComposing) app.search(input.value.trim());
-        if (event.key === "Escape") { input.value = ""; app.search(""); input.blur(); }
+        if (event.key === "Escape") {
+          input.value = "";
+          self.searchValue = "";
+          // Leave the search results, but never the paper or settings page the user is on.
+          if (app.router.route.name === "library" && app.router.route.query) app.search("");
+          input.blur();
+        }
       },
       oninput: function () { self.searchValue = input.value; }
     });
@@ -31,6 +40,8 @@ export class Sidebar {
         function () { app.router.go("/library"); }, null, "all"),
       this.navItem("clock", t("최근에 연 논문"), null, route.name === "library" && route.scope === "recent",
         function () { app.router.go("/library?folder=recent"); }),
+      this.navItem("star", t("별표한 논문"), app.store.documentsIn("starred").length || null, route.name === "library" && route.scope === "starred",
+        function () { app.router.go("/library?folder=starred"); }),
       this.navItem("bookmark", t("읽어볼 논문"), app.store.readingList.filter(function (i) { return !i.in_library; }).length || null,
         route.name === "library" && route.scope === "reading", function () { app.router.go("/library?folder=reading"); }),
       this.navItem("inbox", t("분류 안 됨"), app.store.documentsIn("unfiled").length, route.name === "library" && route.scope === "unfiled",
@@ -60,6 +71,11 @@ export class Sidebar {
           self.render();
           app.themeChanged();
         })));
+    if (typing) {
+      var caret = [old.selectionStart, old.selectionEnd];
+      input.focus();
+      try { input.setSelectionRange(caret[0], caret[1]); } catch (error) { /* type=search may refuse a selection */ }
+    }
   }
 
   navItem(iconName, label, count, active, onClick, extra, dropScope) {

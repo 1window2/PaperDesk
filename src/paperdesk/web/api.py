@@ -32,6 +32,7 @@ class ApiController:
             ("GET", "/api/activity", self.activity),
             ("GET", "/api/search", self.search),
             ("POST", "/api/documents", self.upload),
+            ("POST", "/api/documents/by-identifier", self.fetch_document),
             ("GET", "/api/documents/{doc_id}", self.document),
             ("PATCH", "/api/documents/{doc_id}", self.update_document),
             ("DELETE", "/api/documents/{doc_id}", self.delete_document),
@@ -80,6 +81,8 @@ class ApiController:
             ("POST", "/api/backups/inspect", self.inspect_backup),
             ("POST", "/api/backups/restore", self.restore_backup),
             ("GET", "/api/diagnostics", self.diagnostics),
+            ("GET", "/api/glossary", self.glossary),
+            ("PUT", "/api/glossary", self.update_glossary),
             ("GET", "/api/updates", self.update_status),
             ("POST", "/api/updates/check", self.check_updates),
             ("POST", "/api/updates/restart", self.restart_for_update),
@@ -183,12 +186,37 @@ class ApiController:
 
     def update_document(self, request: Request) -> Response:
         doc_id, data = request.params["doc_id"], request.json()
-        document = self.app.library.get(doc_id)
+        library = self.app.library
+        document = library.get(doc_id)
         if "title" in data:
-            document = self.app.library.rename(doc_id, data["title"])
+            document = library.rename(doc_id, data["title"])
         if "folder_id" in data:
-            document = self.app.library.move(doc_id, data["folder_id"])
+            document = library.move(doc_id, data["folder_id"])
+        if "status" in data:
+            document = library.set_status(doc_id, data["status"])
+        if "starred" in data:
+            document = library.set_starred(doc_id, data["starred"])
+        if "tags" in data:
+            document = library.set_tags(doc_id, data["tags"])
+        if "last_page" in data:
+            document = library.set_position(doc_id, data["last_page"])
         return Response.json({"document": document.to_dict()})
+
+    def fetch_document(self, request: Request) -> Response:
+        data = request.json()
+        folder = data.get("folder_id") or None
+        if folder is not None and not isinstance(folder, str):
+            raise InvalidInput(_("요청 형식이 올바르지 않아요."))
+        document, created = self.app.fetcher.import_identifier(str(data.get("identifier", "")), folder)
+        return Response.json({"document": document.to_dict(), "created": created}, 201 if created else 200)
+
+    def glossary(self, request: Request) -> Response:
+        language = self.app.settings.load().target_language
+        return Response.json({"language": language, "entries": self.app.glossary.list(language)})
+
+    def update_glossary(self, request: Request) -> Response:
+        language = self.app.settings.load().target_language
+        return Response.json({"language": language, "entries": self.app.glossary.replace(language, request.json().get("entries"))})
 
     def delete_document(self, request: Request) -> Response:
         self.app.library.delete(request.params["doc_id"])
@@ -248,7 +276,7 @@ class ApiController:
         return data["folder_id"] or ""
 
     def reading_from_arxiv(self, request: Request) -> Response:
-        item, document = self.app.reading.fetch_arxiv_pdf(request.params["item_id"], self._folder_choice(request.json()))
+        item, document = self.app.reading.fetch_pdf(request.params["item_id"], self._folder_choice(request.json()))
         return Response.json({"item": item.to_dict(), "document": document.to_dict()})
 
     def reading_attach_pdf(self, request: Request) -> Response:

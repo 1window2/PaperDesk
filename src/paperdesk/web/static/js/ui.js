@@ -40,7 +40,9 @@ var ICONS = {
   check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
   minus: '<path d="M4 10h12"/>',
   fit: '<path d="M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4"/>',
-  external: '<path d="M11 4h5v5M16 4l-7 7M14 12v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3"/>'
+  external: '<path d="M11 4h5v5M16 4l-7 7M14 12v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3"/>',
+  star: '<path d="m10 3 2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.7 5.7 16l.9-4.7L3.1 8l4.8-.6z"/>',
+  tag: '<path d="M3.5 4.5v5l7 7 6-6-7-7h-5a1 1 0 0 0-1 1z"/><circle cx="7" cy="8" r="1"/>'
 };
 
 export function icon(name, size) {
@@ -133,7 +135,8 @@ function modal(build) {
 export function askText(options) {
   return modal(function (done) {
     var input = h("input", { class: "text", value: options.value || "", placeholder: options.placeholder || "" });
-    function submit() { var value = input.value.trim(); if (value) done(value); }
+    // allowEmpty: an empty answer is a valid one (clearing tags); cancelling still returns null.
+    function submit() { var value = input.value.trim(); if (value || options.allowEmpty) done(value); }
     input.addEventListener("keydown", function (event) { if (event.key === "Enter" && !event.isComposing) submit(); });
     return h("div", { class: "dialog", role: "dialog" },
       h("h3", null, options.title), options.message ? h("p", null, options.message) : null, input,

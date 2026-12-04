@@ -8,7 +8,8 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from difflib import SequenceMatcher
 
-from ..domain.errors import ReaderError
+from ..domain.errors import ProviderUnavailable, ReaderError
+from ..i18n import _
 from ..domain.models import PaperMetadata
 from ..ports.downloads import FileDownloader
 from ..ports.scholarly import ScholarlyIndex
@@ -93,12 +94,15 @@ class OpenAlexIndex(ScholarlyIndex):
             if found:
                 arxiv_id = found.group(1)
                 break
+        pdf_url = ((work.get("best_oa_location") or {}).get("pdf_url")
+                   or next((loc.get("pdf_url") for loc in work.get("locations") or [] if loc.get("pdf_url")), None) or "")
         topic = work.get("primary_topic") or {}
         field = " / ".join(name for name in ((topic.get("field") or {}).get("display_name"), (topic.get("subfield") or {}).get("display_name")) if name)
         return PaperMetadata(title=work.get("display_name") or work.get("title") or "", abstract=self._abstract(work.get("abstract_inverted_index")),
                              authors=authors, year=str(work.get("publication_year") or ""), venue=venue,
                              url=work.get("doi") or work.get("id") or "", source="openalex", arxiv_id=arxiv_id,
-                             doi=re.sub(r"^https?://(dx\.)?doi\.org/", "", work.get("doi") or ""), field=field)
+                             doi=re.sub(r"^https?://(dx\.)?doi\.org/", "", work.get("doi") or ""), field=field,
+                             pdf_url=str(pdf_url))
 
     def _get(self, url: str):
         if self._mailto:
@@ -127,16 +131,26 @@ class CompositeIndex(ScholarlyIndex):
         self._indexes = indexes
 
     def lookup(self, *, title: str, arxiv_id: str = "", doi: str = "", year: str = "") -> PaperMetadata | None:
-        fallback = None
+        """None means the indexes answered and know no such paper. If every index failed (offline, rate limited),
+        the last error is raised instead, so callers never mistake a failed lookup for a missing paper."""
+        fallback, answered, failure = None, False, None
         for index in self._indexes:
             try:
                 found = index.lookup(title=title, arxiv_id=arxiv_id, doi=doi, year=year)
-            except (ReaderError, ET.ParseError, ValueError):
+            except ReaderError as error:
+                failure = error
                 continue
+            except (ET.ParseError, ValueError) as error:
+                failure = ProviderUnavailable(_("논문 정보 서버의 응답을 읽지 못했어요."))
+                failure.__cause__ = error
+                continue
+            answered = True
             if found and found.abstract:
                 if fallback and fallback.arxiv_id and not found.arxiv_id:
                     return PaperMetadata(**{**found.to_dict(), "arxiv_id": fallback.arxiv_id})
                 return found
             fallback = fallback or found
+        if not answered and failure is not None:
+            raise failure
         return fallback
 

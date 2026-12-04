@@ -44,6 +44,7 @@ PREFERENCES: dict[str, tuple[Any, Callable[[Any], bool]]] = {
     "navigator_tab": ("sections", _one_of("sections", "pages")),
     "highlight_color": ("yellow", _one_of("yellow", "green", "blue", "pink")),
     "expanded_folders": ([], _id_list),
+    "library_sort": ("recent", _one_of("recent", "added", "title", "year")),
 }
 
 

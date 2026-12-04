@@ -6,12 +6,15 @@ export class ReadingListView {
   constructor(root, app, route) {
     this.root = root;
     this.app = app;
+    this.alive = true;
     this.render();
   }
 
+  destroy() { this.alive = false; }
   onStoreChange() { this.render(); }
 
   render() {
+    if (!this.alive) return;  // a download that failed after the user left must not draw over the next screen
     var app = this.app, self = this, items = app.store.readingList;
     var waiting = items.filter(function (i) { return !i.in_library; }).length;
     var toolbar = h("div", { class: "toolbar" },
@@ -46,8 +49,9 @@ export class ReadingListView {
       : h("span", { class: "chip" }, t("읽기 전"));
     var get = null;
     if (!item.in_library) {
-      get = item.arxiv_id
-        ? h("button", { class: "btn small primary", onclick: function (event) { self.fetchArxiv(item, event.currentTarget); } }, icon("upload", 13), t("arXiv PDF 받기"))
+      get = item.arxiv_id || item.doi
+        ? h("button", { class: "btn small primary", title: t("arXiv나 공개된 오픈 액세스 사본에서 PDF를 받아요"),
+            onclick: function (event) { self.fetchArxiv(item, event.currentTarget); } }, icon("upload", 13), t("PDF 받기"))
         : h("button", { class: "btn small", onclick: function () { self.attachPdf(item); } }, icon("upload", 13), t("PDF 추가"));
     }
     return h("tr", { class: "row tall", ondblclick: function () { if (item.in_library) app.openDocument(item.document_id); },
@@ -72,6 +76,7 @@ export class ReadingListView {
     return [
       item.in_library ? { label: t("서재에서 열기"), icon: "file", onClick: function () { app.openDocument(item.document_id); } } : null,
       item.in_library ? null : { label: t("PDF 파일 추가…"), icon: "upload", onClick: function () { self.attachPdf(item); } },
+      item.in_library || item.arxiv_id || item.doi ? null : { label: t("온라인에서 PDF 찾기"), icon: "search", onClick: function () { self.fetchArxiv(item); } },
       { label: t("제목 고치기"), icon: "pencil", onClick: function () { self.rename(item); } },
       { label: t("인용문 복사"), icon: "copy", onClick: function () { navigator.clipboard.writeText(item.citation); toast(t("복사했어요")); } },
       "-"
@@ -92,10 +97,11 @@ export class ReadingListView {
   }
 
   async fetchArxiv(item, button) {
-    button.disabled = true;
-    button.textContent = t("받는 중…");
+    if (button) { button.disabled = true; button.textContent = t("받는 중…"); }
+    else toast(t("PDF를 찾는 중…"));
     try {
       var result = await this.app.store.fetchArxiv(item.id);
+      this.app.background.add([result.document.id], !result.document.folder_id);
       var folder = result.document.folder_id ? this.app.store.folder(result.document.folder_id) : null;
       toast(folder ? t("'{title}'을(를) '{folder}' 폴더에 넣었어요", { title: result.document.title, folder: folder.name }) : t("'{title}'을(를) 서재에 넣었어요", { title: result.document.title }));
     } catch (error) {
@@ -113,6 +119,7 @@ export class ReadingListView {
       try {
         var result = await app.store.attachReadingPdf(item.id, file);
         toast(t("'{title}'을(를) 서재에 넣었어요", { title: result.document.title }));
+        app.background.add([result.document.id], !result.document.folder_id);
       } catch (error) { toast(error.message, true); }
     };
     document.body.append(input);

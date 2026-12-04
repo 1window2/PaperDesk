@@ -11,17 +11,36 @@ var LANGUAGE_NAMES = {
 };
 var THEMES = [["system", "시스템 연동"], ["dark", "다크"], ["light", "라이트"]];
 
+// "term = translation" lines (also "term → translation" or a tab). Blank lines and lines starting with # are skipped.
+export function parseGlossary(text) {
+  var entries = [], lines = String(text || "").split("\n");
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (!line || line[0] === "#") continue;
+    var match = /^(.+?)\s*(?:=|→|\t)\s*(.+)$/.exec(line);
+    if (!match) return { entries: entries, error: { line: i + 1, text: line.slice(0, 40) } };
+    entries.push({ term: match[1].trim(), translation: match[2].trim() });
+  }
+  return { entries: entries };
+}
+
 export class SettingsView {
   constructor(root, app, route) {
     this.root = root;
     this.app = app;
     this.open = new Set();
     this.results = {};
+    this.alive = true;
     this.catalogs = {};
     this.render(true);
   }
 
+  // Settings redraw themselves after slow requests (a connection test can take a minute). By then the user may have
+  // opened another screen, which owns the shared main element: a view that was left must never draw again.
+  destroy() { this.alive = false; }
+
   async render(reload) {
+    if (!this.alive) return;
     var self = this, app = this.app;
     var toolbar = h("div", { class: "toolbar" },
       app.sidebarHidden() ? iconButton("sidebar", t("사이드바 보이기"), function () { app.toggleSidebar(); }) : null,
@@ -32,11 +51,15 @@ export class SettingsView {
     if (reload || !app.settings.data) {
       this.inner.append(h("div", { class: "loading" }, t("AI 연결 상태를 확인하는 중…")));
       try { await app.settings.load(); } catch (error) { toast(error.message, true); return; }
+      if (!this.alive) return;
     }
     var data = app.settings.data;
     if (!this.open.size && data.provider) this.open.add(data.provider);
     var updates = null;
     try { updates = await app.api.get("/api/updates"); } catch (error) { updates = null; }
+    var glossary = null;
+    try { glossary = await app.api.get("/api/glossary"); } catch (error) { glossary = null; }
+    if (!this.alive) return;
     this.inner.replaceChildren(...[
       h("h2", null, t("설정")),
       h("p", { class: "lead" }, isMac() ? t("모든 논문과 설정은 이 컴퓨터에만 저장돼요. API 키는 macOS 키체인에 보관해요.")
@@ -50,6 +73,7 @@ export class SettingsView {
           catch (error) { toast(error.message, true); event.currentTarget.disabled = false; }
         } }, t("로그인 상태 다시 확인"))) : null,
       this.general(data),
+      ...(glossary ? [h("h3", null, t("용어집")), this.glossarySection(glossary)] : []),
       h("h3", null, t("AI 연결")),
       h("p", { class: "lead" }, t("번역·설명·질문에 쓸 AI를 하나 고르세요. 이미 쓰는 계정이나 내 컴퓨터의 모델을 그대로 연결할 수 있어요.")),
       h("div", { class: "group" }, data.providers.map(function (p) { return self.providerCard(p, data.provider); })),
@@ -105,8 +129,10 @@ export class SettingsView {
     }));
     var languages = data.languages.indexOf(data.target_language) >= 0 ? data.languages : [data.target_language].concat(data.languages);
     var select = h("select", { onchange: async function () {
-      try { await app.api.put("/api/settings", { target_language: select.value }); await app.settings.load(); toast(t("번역 언어를 바꿨어요")); }
-      catch (error) { toast(error.message, true); }
+      try {
+        await app.api.put("/api/settings", { target_language: select.value }); await app.settings.load(); toast(t("번역 언어를 바꿨어요"));
+        self.render(false);  // the glossary belongs to the translation language
+      } catch (error) { toast(error.message, true); }
     } }, languages.map(function (lang) { return h("option", { value: lang, selected: lang === data.target_language }, t(LANGUAGE_NAMES[lang] || lang)); }));
     var uiSelect = h("select", { "aria-label": t("화면 언어"), onchange: async function () {
       try {
@@ -171,6 +197,9 @@ export class SettingsView {
       inputs[option.key] = { input: input, option: option };
       grid.append(h("label", { for: id }, option.label), input);
       if (option.help) grid.append(h("div", { class: "help" }, option.help));
+      if (option.kind === "secret" && option.from_env) {
+        grid.append(h("div", { class: "help" }, t("저장된 키가 없어 {name} 환경 변수의 키를 쓰고 있어요. 여기에 키를 저장하면 저장한 키를 먼저 써요.", { name: option.env })));
+      }
       if (option.key === "model" && p.models.length) grid.append(h("div", { class: "help" }, t("서버의 모델: {list}", { list: p.models.slice(0, 8).join(", ") })));
     });
     var result = this.results[p.id];
@@ -185,7 +214,7 @@ export class SettingsView {
         p.options.length ? h("button", { class: "btn", onclick: function () { self.save(p, inputs); } }, t("저장")) : null,
         h("button", { class: "btn", onclick: function (event) { self.test(p, event.currentTarget); } }, t("연결 시험")),
         p.id !== activeId ? h("button", { class: "btn primary", onclick: function () { self.activate(p.id); } }, t("이 AI 사용")) : null,
-        p.options.some(function (o) { return o.kind === "secret" && o.has_value && !o.from_env; }) ?
+        p.options.some(function (o) { return o.kind === "secret" && o.has_value; }) ?
           h("button", { class: "btn danger", onclick: function () { self.clearSecrets(p); } }, t("저장된 키 삭제")) : null,
         result ? h("span", { class: "result " + (result.ok ? "ok" : "bad") }, result.text) : null));
     return h("div", { class: "provider" + (isOpen ? " open" : "") }, head, body);
@@ -280,6 +309,32 @@ export class SettingsView {
       this.results[p.id] = { ok: false, text: error.message };
     }
     this.render(false);
+  }
+
+  glossarySection(glossary) {
+    var self = this, app = this.app;
+    var area = h("textarea", { class: "text glossary-input", rows: "6", spellcheck: "false", "aria-label": t("용어집"),
+      placeholder: t("한 줄에 하나씩: 용어 = 번역어\n예: attention = 어텐션"),
+      oninput: function () { self.glossaryDraft = { language: glossary.language, text: area.value }; } });
+    // Settings redraw after many actions (a provider card, a connection test): unsaved text survives them.
+    var draft = this.glossaryDraft && this.glossaryDraft.language === glossary.language ? this.glossaryDraft.text : null;
+    area.value = draft !== null ? draft : glossary.entries.map(function (e) { return e.term + " = " + e.translation; }).join("\n");
+    var save = h("button", { class: "btn", onclick: async function () {
+      var parsed = parseGlossary(area.value);
+      if (parsed.error) { toast(t("{n}번째 줄에 '='가 없어요: {line}", { n: parsed.error.line, line: parsed.error.text }), true); return; }
+      save.disabled = true;
+      try {
+        var result = await app.api.put("/api/glossary", { entries: parsed.entries });
+        self.glossaryDraft = null;
+        area.value = result.entries.map(function (e) { return e.term + " = " + e.translation; }).join("\n");
+        toast(t("용어집을 저장했어요 ({n}개)", { n: result.entries.length }));
+      } catch (error) { toast(error.message, true); }
+      finally { save.disabled = false; }
+    } }, t("저장"));
+    return h("div", { class: "group" }, h("div", { class: "field-row", style: "display:block" },
+      h("p", { class: "desc" }, t("번역과 AI 답변에서 이 용어들을 항상 정해 둔 번역어로 옮겨요. 지금 번역 언어({language})의 용어집이에요. 이미 번역한 문단은 '현재 쪽 다시 번역'을 해야 반영돼요.",
+        { language: t(LANGUAGE_NAMES[glossary.language] || glossary.language) })),
+      area, h("div", { class: "actions-row" }, save)));
   }
 
   mcpSection() {

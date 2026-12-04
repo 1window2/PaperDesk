@@ -14,8 +14,8 @@ from ..domain.models import Annotation, BlockTranslation, Document, Folder, Read
 from ..domain.errors import InvalidInput
 from ..i18n import _
 from ..ports.repositories import (AnnotationRepository, CompletionCache, ConversationRepository, DocumentRepository,
-                                  FolderRepository, PageTextRepository, PreferenceRepository, ReadingListRepository,
-                                  TranslationRepository)
+                                  FolderRepository, GlossaryRepository, PageTextRepository, PreferenceRepository,
+                                  ReadingListRepository, TranslationRepository)
 
 # Append-only. Each entry upgrades the schema by one version (tracked in PRAGMA user_version).
 MIGRATIONS: tuple[str, ...] = (
@@ -129,6 +129,19 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE documents ADD COLUMN field TEXT NOT NULL DEFAULT '';
     ALTER TABLE documents ADD COLUMN info_checked_at TEXT;
     """,
+    """
+    ALTER TABLE documents ADD COLUMN last_page INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'unread';
+    ALTER TABLE documents ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE documents ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
+    UPDATE documents SET status = 'reading' WHERE last_opened_at IS NOT NULL;
+    CREATE TABLE glossary (
+        language TEXT NOT NULL,
+        term TEXT NOT NULL COLLATE NOCASE,
+        translation TEXT NOT NULL,
+        PRIMARY KEY (language, term)
+    );
+    """,
 )
 
 
@@ -171,11 +184,25 @@ class Database:
 
 
 _DOC_COLUMNS = ("id, title, filename, sha256, size_bytes, created_at, folder_id, last_opened_at, page_count, text_pages, "
-                "authors, year, venue, doi, arxiv_id, field, info_checked_at")
+                "authors, year, venue, doi, arxiv_id, field, info_checked_at, last_page, status, starred, tags")
+# Reading state is changed one field at a time (set_fields) and never by a whole-row update, so a details lookup or a
+# rename that read the row a moment earlier cannot undo a status, star, tag or reading position set meanwhile.
+_READING_STATE = ("last_page", "status", "starred", "tags")
+_UPDATE_COLUMNS = [c.strip() for c in _DOC_COLUMNS.split(",")[1:] if c.strip() not in _READING_STATE]
 
 
 def _document(row: sqlite3.Row) -> Document:
-    return Document(**{key: row[key] for key in row.keys()})
+    data = {key: row[key] for key in row.keys()}
+    data["starred"] = bool(data["starred"])
+    data["tags"] = tuple(json.loads(data["tags"] or "[]"))
+    return Document(**data)
+
+
+def _document_values(document: Document) -> dict:
+    values = document.to_dict()
+    values["starred"] = int(document.starred)
+    values["tags"] = json.dumps(list(document.tags), ensure_ascii=False)
+    return values
 
 
 class SqliteDocumentRepository(DocumentRepository):
@@ -183,7 +210,7 @@ class SqliteDocumentRepository(DocumentRepository):
         self._db = database
 
     def add(self, document: Document) -> Document:
-        values = document.to_dict()
+        values = _document_values(document)
         with self._db.connect() as db:
             db.execute(f"INSERT INTO documents ({_DOC_COLUMNS}) VALUES ({', '.join(':' + c.strip() for c in _DOC_COLUMNS.split(','))}) ON CONFLICT(sha256) DO NOTHING", values)
             return _document(db.execute(f"SELECT {_DOC_COLUMNS} FROM documents WHERE sha256=?", (document.sha256,)).fetchone())
@@ -204,10 +231,19 @@ class SqliteDocumentRepository(DocumentRepository):
         return [_document(row) for row in rows]
 
     def update(self, document: Document) -> None:
-        values = document.to_dict()
-        assignments = ", ".join(f"{c.strip()} = :{c.strip()}" for c in _DOC_COLUMNS.split(",")[1:])
+        values = _document_values(document)
+        assignments = ", ".join(f"{c} = :{c}" for c in _UPDATE_COLUMNS)
         with self._db.connect() as db:
             db.execute(f"UPDATE documents SET {assignments} WHERE id = :id", values)
+
+    def set_fields(self, doc_id: str, **fields) -> None:
+        if not fields or not set(fields) <= set(_READING_STATE):
+            raise ValueError("Unsupported document field")
+        values = {key: (json.dumps(list(value), ensure_ascii=False) if key == "tags" else int(value) if key == "starred" else value)
+                  for key, value in fields.items()}
+        assignments = ", ".join(f"{key} = :{key}" for key in values)
+        with self._db.connect() as db:
+            db.execute(f"UPDATE documents SET {assignments} WHERE id = :id", {**values, "id": doc_id})
 
     def delete(self, doc_id: str) -> None:
         with self._db.connect() as db:
@@ -338,6 +374,9 @@ class SqliteTranslationRepository(TranslationRepository):
                         t.provider_id, t.model, t.created_at))
 
 
+PAGES_PER_PAPER = 3  # search hits listed for one paper
+
+
 class SqlitePageTextRepository(PageTextRepository):
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -360,8 +399,16 @@ class SqlitePageTextRepository(PageTextRepository):
             return []
         escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         with self._db.connect() as db:
-            rows = db.execute("SELECT doc_id, page, text FROM page_texts WHERE text LIKE ? ESCAPE '\\' ORDER BY doc_id, page LIMIT ?",
-                              (f"%{escaped}%", limit)).fetchall()
+            # At most three pages per paper, so one paper that mentions the words on every page cannot hide the
+            # others; papers read or added most recently come first.
+            rows = db.execute("""
+                SELECT doc_id, page, text FROM (
+                    SELECT p.doc_id, p.page, p.text, COALESCE(d.last_opened_at, d.created_at) AS active,
+                           ROW_NUMBER() OVER (PARTITION BY p.doc_id ORDER BY p.page) AS hit
+                    FROM page_texts p JOIN documents d ON d.id = p.doc_id
+                    WHERE p.text LIKE ? ESCAPE '\\')
+                WHERE hit <= ? ORDER BY active DESC, doc_id, page LIMIT ?""",
+                              (f"%{escaped}%", PAGES_PER_PAPER, limit)).fetchall()
         results = []
         for row in rows:
             text = row["text"]
@@ -406,6 +453,23 @@ class SqliteConversationRepository(ConversationRepository):
     def delete(self, doc_id: str) -> None:
         with self._db.connect() as db:
             db.execute("DELETE FROM conversations WHERE doc_id = ?", (doc_id,))
+
+
+class SqliteGlossaryRepository(GlossaryRepository):
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    def list(self, language: str) -> list[tuple[str, str]]:
+        with self._db.connect() as db:
+            rows = db.execute("SELECT term, translation FROM glossary WHERE language = ? ORDER BY term COLLATE NOCASE",
+                              (language,)).fetchall()
+        return [(row["term"], row["translation"]) for row in rows]
+
+    def replace(self, language: str, entries: list[tuple[str, str]]) -> None:
+        with self._db.connect() as db:
+            db.execute("DELETE FROM glossary WHERE language = ?", (language,))
+            db.executemany("INSERT INTO glossary (language, term, translation) VALUES (?, ?, ?)",
+                           [(language, term, translation) for term, translation in entries])
 
 
 class SqlitePreferenceRepository(PreferenceRepository):

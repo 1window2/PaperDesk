@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..domain.errors import InvalidInput, NotFound
-from ..domain.models import Document, Folder, PaperMetadata, utcnow
+from ..domain.models import READ_STATUSES, Document, Folder, PaperMetadata, utcnow
 from ..ports.repositories import DocumentRepository, FolderRepository, PageTextRepository
 from ..ports.storage import BlobStore
 from ..i18n import _
@@ -14,6 +14,9 @@ from ..i18n import _
 MAX_PDF_BYTES = 200 * 1024 * 1024
 MAX_NAME = 120
 MAX_PAPER_TITLE = 300
+MAX_TAGS = 20
+MAX_TAG = 40
+MAX_PAGES = 5000
 
 
 def _new_id() -> str:
@@ -36,6 +39,24 @@ def _folder_name(value: str) -> str:
 def _file_title(filename: str) -> str:
     """A new paper's title until a better one is found: the file name without extension."""
     return (Path(filename).stem.replace("_", " ").strip() or "Untitled")[:MAX_NAME]
+
+
+def clean_tags(tags) -> tuple[str, ...]:
+    """Tags as the user typed them, spaces tidied; duplicates (ignoring case) dropped, first spelling kept."""
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise InvalidInput(_("태그 형식이 올바르지 않아요."))
+    out, seen = [], set()
+    for raw in tags:
+        tag = " ".join(raw.replace(",", " ").split())
+        if not tag or tag.casefold() in seen:
+            continue
+        if len(tag) > MAX_TAG:
+            raise InvalidInput(_("태그는 {n}자 이하로 해 주세요.", n=MAX_TAG))
+        seen.add(tag.casefold())
+        out.append(tag)
+    if len(out) > MAX_TAGS:
+        raise InvalidInput(_("태그는 논문마다 {n}개까지 붙일 수 있어요.", n=MAX_TAGS))
+    return tuple(out)
 
 
 def _paper_title(value: str) -> str:
@@ -141,6 +162,11 @@ class LibraryService:
         self._folders = folders
         self._new_id = new_id
         self._clock = clock
+        self._deleted: list[Callable[[Document], None]] = []
+
+    def on_delete(self, listener: Callable[[Document], None]) -> None:
+        """Called after a paper is deleted, so data derived from it elsewhere (such as its layout cache) goes too."""
+        self._deleted.append(listener)
 
     @staticmethod
     def blob_key(doc_id: str) -> str:
@@ -189,7 +215,38 @@ class LibraryService:
     def mark_opened(self, doc_id: str) -> Document:
         document = self.get(doc_id).opened(self._clock())
         self._documents.update(document)
-        return document
+        if document.status == "unread":  # opening a paper starts reading it; "read" stays until the user changes it
+            self._documents.set_fields(doc_id, status="reading")
+        return self.get(doc_id)
+
+    def set_position(self, doc_id: str, page) -> Document:
+        """The page to reopen the paper at."""
+        if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= MAX_PAGES:
+            raise InvalidInput(_("쪽 번호가 올바르지 않아요."))
+        document = self.get(doc_id)
+        if document.page_count and page > document.page_count:
+            raise InvalidInput(_("쪽 번호가 올바르지 않아요."))
+        self._documents.set_fields(doc_id, last_page=page)
+        return self.get(doc_id)
+
+    def set_status(self, doc_id: str, status) -> Document:
+        if status not in READ_STATUSES:
+            raise InvalidInput(_("읽기 상태를 확인해 주세요."))
+        self.get(doc_id)
+        self._documents.set_fields(doc_id, status=status)
+        return self.get(doc_id)
+
+    def set_starred(self, doc_id: str, starred) -> Document:
+        if not isinstance(starred, bool):
+            raise InvalidInput(_("별표 값을 확인해 주세요."))
+        self.get(doc_id)
+        self._documents.set_fields(doc_id, starred=starred)
+        return self.get(doc_id)
+
+    def set_tags(self, doc_id: str, tags) -> Document:
+        self.get(doc_id)
+        self._documents.set_fields(doc_id, tags=clean_tags(tags))
+        return self.get(doc_id)
 
     def rename(self, doc_id: str, title: str) -> Document:
         document = self.get(doc_id).renamed(_paper_title(title))
@@ -202,9 +259,11 @@ class LibraryService:
         return document
 
     def delete(self, doc_id: str) -> None:
-        self.get(doc_id)
+        document = self.get(doc_id)
         self._documents.delete(doc_id)
         self._blobs.delete(self.blob_key(doc_id))
+        for listener in self._deleted:
+            listener(document)
 
     def save_text(self, doc_id: str, pages: list[str]) -> Document:
         if len(pages) > 5000 or any(not isinstance(page, str) for page in pages):

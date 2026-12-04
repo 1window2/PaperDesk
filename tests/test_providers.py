@@ -106,6 +106,11 @@ class CliProviderTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--tools") + 1], "")
         self.assertEqual(argv[argv.index("--system-prompt") + 1], "SYSTEM")
         self.assertIn("--no-session-persistence", argv)
+        # none of the user's MCP servers or hooks: paper text is untrusted
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertNotIn("--mcp-config", argv)
+        self.assertTrue(argv[argv.index("--settings") + 1].endswith("paperdesk-settings.json"))
+        self.assertFalse(any('"' in arg for arg in argv[1:-1]), "a quote would stop a Windows npm .cmd shim")
         self.assertEqual(stdin, "USER")
 
     def test_claude_code_error_payload_raises(self):
@@ -162,7 +167,7 @@ class HttpProviderTests(unittest.TestCase):
         self.assertTrue(all(call[1].startswith("http://10.0.0.5:8000/v1/") for call in http.calls))
         self.assertEqual(http.calls[-1][2], {"Authorization": "Bearer k"})
 
-    def test_openai_responses_stream_and_env_key_override(self):
+    def test_openai_responses_stream_and_saved_key_over_env(self):
         events = [{"type": "response.output_text.delta", "delta": "안녕"}, {"type": "response.output_text.delta", "delta": "하세요"},
                   {"type": "response.completed"}]
         http = FakeHttp(events=events)
@@ -170,7 +175,7 @@ class HttpProviderTests(unittest.TestCase):
                                              environ={"OPENAI_API_KEY": "from-env"}))
         self.assertEqual(provider.complete(PROMPT).text, "안녕하세요")
         _, url, headers, body = http.calls[0]
-        self.assertEqual(headers["Authorization"], "Bearer from-env")
+        self.assertEqual(headers["Authorization"], "Bearer stored")  # the key saved in PaperDesk wins
         self.assertEqual((body["store"], body["stream"], body["instructions"]), (False, True, "SYSTEM"))
 
     def test_responses_stream_without_completion_fails(self):
@@ -187,6 +192,24 @@ class HttpProviderTests(unittest.TestCase):
         self.assertEqual(headers["x-api-key"], "sk-ant")
         self.assertEqual(body["system"], "SYSTEM")
         self.assertEqual(body["model"], "claude-haiku-5-5")
+
+    def test_saved_key_wins_over_environment_variable(self):
+        # Other programs often use their own key in ANTHROPIC_API_KEY; the key saved in PaperDesk is the one to use.
+        http = FakeHttp(post={"content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn"})
+        provider = AnthropicApiProvider(context("anthropic-api", http=http, secrets={"anthropic-api.api_key": "saved"},
+                                                environ={"ANTHROPIC_API_KEY": "other-program"}))
+        provider.complete(PROMPT)
+        self.assertEqual(http.calls[0][2]["x-api-key"], "saved")
+        key = next(o for o in provider.describe()["options"] if o["key"] == "api_key")
+        self.assertEqual((key["has_value"], key["from_env"]), (True, False))
+
+    def test_environment_variable_is_the_fallback(self):
+        http = FakeHttp(post={"content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn"})
+        provider = AnthropicApiProvider(context("anthropic-api", http=http, environ={"ANTHROPIC_API_KEY": "from-env"}))
+        provider.complete(PROMPT)
+        self.assertEqual(http.calls[0][2]["x-api-key"], "from-env")
+        key = next(o for o in provider.describe()["options"] if o["key"] == "api_key")
+        self.assertEqual((key["has_value"], key["from_env"]), (False, True))
 
 
 class RegistryTests(unittest.TestCase):

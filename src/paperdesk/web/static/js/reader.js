@@ -1,5 +1,5 @@
 import { pref, setPref } from "./prefs.js";
-import { h, icon, iconButton, toast, MOD, modKey } from "./ui.js";
+import { askText, h, icon, iconButton, toast, MOD, modKey } from "./ui.js";
 import { CitationPreview, ReferenceIndex } from "./references.js";
 import { analyzeDocling } from "./layout.js";
 import { TextMap } from "./textmap.js";
@@ -9,6 +9,7 @@ import { Annotations, COLORS } from "./annotations.js";
 import { FindBar } from "./find.js";
 import { Navigator } from "./navigator.js";
 import { AreaSelect } from "./area.js";
+import { PdfLinks } from "./links.js";
 import { t } from "./i18n.js";
 import { shortcutKey, isTypingTarget, dialogOpen } from "./keyboard.js";
 
@@ -19,6 +20,8 @@ var MIN_ZOOM = 0.5, MAX_ZOOM = 3, GAP = 18, TCOL_RATIO = 0.72, TCOL_MIN = 260;
 // scrolling, it stutters. So pages near the reader are drawn ahead while nothing moves, until this many device
 // pixels of pages are drawn (about 190 MB of canvases).
 var PRERENDER_PIXELS = 48e6;
+var SAVE_POSITION = 1500;  // ms after the page changes before the reading position is saved
+var ZOOM_STEP = 1.15;
 
 // PDF viewer core. Features plug in as objects with optional hooks:
 //   onAnalysis()            document analysis (blocks, figures, sections) is ready
@@ -29,7 +32,7 @@ export class ReaderView {
     this.root = root;
     this.app = app;
     this.id = route.id;
-    this.startPage = route.page || 1;
+    this.startPage = route.page || null;  // null: reopen where the paper was left
     this.zoom = 1;
     this.fitScale = 1;
     this.pages = [];
@@ -42,12 +45,13 @@ export class ReaderView {
     this.onSelection = this.onSelection.bind(this);
     this.onKey = this.onKey.bind(this);
     this.onResize = this.onResize.bind(this);
+    this.onPageHide = () => this.savePosition();  // the app window closing
     this.render();
     this.load();
   }
 
   get scale() { return this.fitScale * this.zoom; }
-  get plugins() { return [this.annotations, this.translation, this.visuals, this.citations, this.find, this.nav, this.area]; }
+  get plugins() { return [this.annotations, this.translation, this.visuals, this.citations, this.find, this.nav, this.area, this.links]; }
   each(method, arg) {
     this.plugins.forEach(function (plugin) {
       if (plugin && plugin[method]) {
@@ -57,7 +61,10 @@ export class ReaderView {
   }
 
   destroy() {
+    this.savePosition();
     this.alive = false;
+    clearTimeout(this.positionTimer);
+    clearTimeout(this.zoomTimer);
     clearTimeout(this.selectionTimer);
     clearTimeout(this.analysisTimer);
     clearTimeout(this.prerenderTimer);
@@ -65,6 +72,7 @@ export class ReaderView {
     document.removeEventListener("selectionchange", this.onSelection);
     document.removeEventListener("keydown", this.onKey);
     window.removeEventListener("resize", this.onResize);
+    window.removeEventListener("pagehide", this.onPageHide);
     this.hideMenu();
     this.each("destroy");
     if (this.pdf) this.pdf.destroy();
@@ -91,6 +99,7 @@ export class ReaderView {
     this.find = new FindBar(this);
     this.nav = new Navigator(this);
     this.area = new AreaSelect(this);
+    this.links = new PdfLinks(this);
 
     var toolbar = h("div", { class: "toolbar" },
       app.sidebarHidden() ? iconButton("sidebar", t("사이드바 보이기"), function () { app.toggleSidebar(); }) : null,
@@ -102,19 +111,21 @@ export class ReaderView {
       h("span", { class: "tb-sep" }),
       this.pageInput, this.totalLabel,
       h("span", { class: "tb-sep" }),
-      iconButton("minus", t("축소"), function () { self.setZoom(self.zoom / 1.15); }),
+      iconButton("minus", t("축소 ({key})", { key: MOD + "−" }), function () { self.setZoom(self.zoom / ZOOM_STEP); }),
       this.zoomLabel,
-      iconButton("plus", t("확대"), function () { self.setZoom(self.zoom * 1.15); }),
-      iconButton("fit", t("창에 맞추기"), function () { self.setZoom(1); }),
+      iconButton("plus", t("확대 ({key})", { key: MOD + "+" }), function () { self.setZoom(self.zoom * ZOOM_STEP); }),
+      iconButton("fit", t("창에 맞추기 ({key})", { key: MOD + "0" }), function () { self.setZoom(1); }),
       h("span", { class: "tb-sep" }),
       iconButton("panel", t("AI 도우미 ({key})", { key: MOD + "J" }), function () { app.toggleAssistant(); }));
     this.pagesEl.addEventListener("scroll", function () { self.onScroll(); }, { passive: true });
+    this.attachPinchZoom();
     this.readerEl.replaceChildren(toolbar, this.translation.pageModes, this.translation.status, this.bodyEl);
     this.translation.updatePageModes();
     this.root.replaceChildren(this.readerEl);
     document.addEventListener("selectionchange", this.onSelection);
     document.addEventListener("keydown", this.onKey);
     window.addEventListener("resize", this.onResize);
+    window.addEventListener("pagehide", this.onPageHide);
     app.assistant.attach(this);
   }
 
@@ -123,6 +134,8 @@ export class ReaderView {
     try {
       var opened = await app.api.post("/api/documents/" + this.id + "/open");
       this.doc = opened.document;
+      var listed = app.store.document(this.id);
+      if (listed) Object.assign(listed, opened.document);  // opening sets "reading" and the last-opened time
       this.titleEl.textContent = this.doc.title;
       var lib = await loadPdfjs();
       this.lib = lib;
@@ -141,7 +154,9 @@ export class ReaderView {
       if (!this.alive) return;
       this.totalLabel.textContent = "/ " + this.pdf.numPages;
       this.buildPages(sizes);
-      if (this.startPage > 1) this.goToPage(this.startPage);
+      var start = this.startPage || this.doc.last_page || 1;
+      if (start > 1) this.goToPage(start);
+      this.positionReady = true;  // from here on, page changes are the user's reading position
       this.extractText();
     } catch (error) {
       if (!this.alive) return;
@@ -179,7 +194,7 @@ export class ReaderView {
     this.pages = sizes.map(function (size, index) {
       var number = index + 1;
       var el = h("div", { class: "page", "data-page": String(number) },
-        h("canvas"), h("div", { class: "layer marks" }), h("div", { class: "layer flash" }), h("div", { class: "textLayer" }),
+        h("canvas"), h("div", { class: "layer marks" }), h("div", { class: "layer flash" }), h("div", { class: "textLayer" }), h("div", { class: "layer links" }),
         h("div", { class: "layer over" }), h("div", { class: "layer ui" }), h("span", { class: "page-no" }, String(number)));
       var tcol = h("div", { class: "tcol", tabindex: "0", role: "region", "aria-label": t("{n}쪽 번역", { n: number }) });
       var translatedPage = h("div", { class: "translated-page", role: "region", "aria-label": t("{n}쪽 번역", { n: number }) },
@@ -253,8 +268,40 @@ export class ReaderView {
   }
 
   setZoom(value) {
-    this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+    var zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+    if (Math.abs(zoom - this.zoom) < 0.001) return;
+    this.zoom = zoom;
     this.relayout();
+  }
+
+  // Ctrl+wheel and trackpad pinch: Chromium (Windows WebView2) sends pinches as ctrl+wheel, WebKit (macOS) as gesture
+  // events. Steps are gathered and applied at most every 150 ms, since a relayout redraws the visible pages.
+  attachPinchZoom() {
+    var self = this, pending = 1, gestureStart = 1;
+    function schedule() {
+      if (self.zoomTimer) return;
+      self.zoomTimer = setTimeout(function () {
+        self.zoomTimer = 0;
+        var factor = pending;
+        pending = 1;
+        if (self.alive && self.pages.length) self.setZoom(self.zoom * factor);
+      }, 150);
+    }
+    this.pagesEl.addEventListener("wheel", function (event) {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      // a mouse-wheel notch (deltaY ±100) is about 10%; a pinch sends many small deltas
+      pending *= Math.exp(-Math.max(-10, Math.min(10, event.deltaY)) * 0.01);
+      schedule();
+    }, { passive: false });
+    this.pagesEl.addEventListener("gesturestart", function (event) { event.preventDefault(); gestureStart = 1; });
+    this.pagesEl.addEventListener("gesturechange", function (event) {
+      event.preventDefault();
+      pending *= event.scale / gestureStart;
+      gestureStart = event.scale;
+      schedule();
+    });
+    this.pagesEl.addEventListener("gestureend", function (event) { event.preventDefault(); });
   }
 
   onResize() {
@@ -369,6 +416,21 @@ export class ReaderView {
     this.current = number;
     if (document.activeElement !== this.pageInput) this.pageInput.value = String(number);
     this.each("onCurrentPage", number);
+    if (this.positionReady) {
+      clearTimeout(this.positionTimer);
+      this.positionTimer = setTimeout(() => this.savePosition(), SAVE_POSITION);
+    }
+  }
+
+  // The page to reopen this paper at (saved a moment after the page changes, and when the paper is closed).
+  savePosition() {
+    if (!this.positionReady || !this.alive || !this.doc) return;
+    clearTimeout(this.positionTimer);
+    var page = this.current;
+    if (page === this.savedPage || (!this.savedPage && page === (this.doc.last_page || 1))) return;
+    this.savedPage = page;
+    // keepalive: the request survives the window closing
+    this.app.api.request("PATCH", "/api/documents/" + this.id, { last_page: page }, null, true).catch(function (error) { console.warn("reading position", error); });
   }
 
   goToPage(number, fraction) {
@@ -396,6 +458,8 @@ export class ReaderView {
       this.texts = texts;
       if (!texts.some(function (text) { return text.trim(); })) toast(t("추출할 글자가 없어요. 스캔 PDF의 OCR은 아직 지원하지 않아요."));
       this.references = ReferenceIndex.build(layout);
+      // Pages drawn before the bibliography was indexed (the first screenful) get their citation previews now.
+      this.pages.forEach((p) => { if (p.rendered && p.map) this.reindex(p); });
       this.layout = layout;
       this.startAnalysis();
       if (!this.doc || this.doc.text_pages !== texts.length) {
@@ -546,6 +610,7 @@ export class ReaderView {
     else if (action === "highlight") this.annotations.create(info, "highlight", color);
     else if (action === "note") this.annotations.createNote(info);
     else if (action === "reading") app.addToReadingList(info.text, this.id);
+    else if (action === "glossary") this.addToGlossary(info.text);
     else if (action === "copy") { navigator.clipboard.writeText(info.text); toast(t("복사했어요")); }
     if (action !== "ask") window.getSelection().removeAllRanges();
   }
@@ -570,10 +635,26 @@ export class ReaderView {
       item("note", "note", t("메모"), "C"),
       h("span", { class: "menu-sep" }),
       h("button", { title: t("선택한 참고문헌을 읽어볼 논문에 추가"), onclick: function () { self.runSelection("reading", info); } }, icon("bookmark")),
+      info.text.length <= 100 ? h("button", { title: t("용어집에 추가"), onclick: function () { self.runSelection("glossary", info); } }, icon("list")) : null,
       h("button", { title: t("복사"), onclick: function () { self.runSelection("copy", info); } }, icon("copy")));
     this.menu.addEventListener("mousedown", function (event) { event.preventDefault(); });
     document.body.append(this.menu);
     this.placeMenu(this.menu, info.rect);
+  }
+
+  async addToGlossary(term) {
+    var app = this.app;
+    term = term.replace(/\s+/g, " ").trim();
+    try {
+      var glossary = await app.api.get("/api/glossary");
+      var existing = glossary.entries.find(function (e) { return e.term.toLowerCase() === term.toLowerCase(); });
+      var translation = await askText({ title: t("'{term}'의 번역어", { term: term }), value: existing ? existing.translation : "",
+        message: t("번역과 AI 답변에서 이 용어를 항상 이렇게 옮겨요."), confirm: t("저장") });
+      if (!translation) return;
+      var entries = glossary.entries.filter(function (e) { return e !== existing; }).concat([{ term: term, translation: translation }]);
+      await app.api.put("/api/glossary", { entries: entries });
+      toast(t("용어집에 추가했어요: {term} → {translation}", { term: term, translation: translation }));
+    } catch (error) { toast(error.message, true); }
   }
 
   placeMenu(menu, rect) {
@@ -593,6 +674,10 @@ export class ReaderView {
     var key = shortcutKey(event), typing = isTypingTarget(event.target);
     if (modKey(event) && !event.altKey && !event.isComposing && key === "f") {
       event.preventDefault(); this.find.open(); return;
+    }
+    if (modKey(event) && !event.altKey && !typing && this.pages.length) {
+      var zoom = { "=": ZOOM_STEP, "+": ZOOM_STEP, "-": 1 / ZOOM_STEP, "0": 0 }[key];
+      if (zoom !== undefined) { event.preventDefault(); this.setZoom(zoom ? this.zoom * zoom : 1); return; }
     }
     if (event.key === "Escape" && !typing) { this.hideMenu(); this.area.exit(); return; }
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat || typing) return;

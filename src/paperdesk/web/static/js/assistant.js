@@ -238,10 +238,18 @@ export class AssistantPanel {
       quote: options.task === "region" && options.text ? options.text.slice(0, 200) : "" });
   }
 
-  submit() {
-    var question = this.input.value.trim();
-    if (!question || !this.reader) return;
+  async submit() {
+    var question = this.input.value.trim(), reader = this.reader;
+    if (!question || !reader) return;
     var quoted = this.quoted;
+    // Check everything that could stop the question before clearing the box, so a question is never lost.
+    var text = quoted ? "" : reader.paperText(50000);
+    if (!quoted && !text) { toast(t("본문을 아직 읽는 중이에요. 잠시 후 다시 물어보세요."), true); return; }
+    if (!this.history || !await this.history.ready) {
+      if (this.reader === reader) toast(t("이 논문의 대화 기록을 불러오지 못해 질문을 보낼 수 없어요. 논문을 다시 열어 주세요."), true);
+      return;
+    }
+    if (this.reader !== reader || this.input.value.trim() !== question) return;  // switched papers or edited meanwhile
     this.input.value = "";
     this.autosize();
     this.sendButton.disabled = true;
@@ -253,8 +261,6 @@ export class AssistantPanel {
     } else if (quoted) {
       this.run({ task: "ask", text: quoted.text, question: question, context: this.reader.pageText(quoted.page).slice(0, 6000), quote: quoted.text, page: quoted.page });
     } else {
-      var text = this.reader.paperText(50000);
-      if (!text) { toast(t("본문을 아직 읽는 중이에요. 잠시 후 다시 물어보세요."), true); return; }
       this.run({ task: "ask", text: text, question: question });
     }
   }
@@ -334,9 +340,11 @@ export class AssistantPanel {
         if (reader !== self.reader) return;
         self.digest[task] = result ? { status: "done", text: result.text, provider: self.providerLabel(result.provider_id), model: result.model } : null;
       } catch (error) {
+        if (reader !== self.reader) return;  // another paper is open now: its summary tab is not this one's
         if (!cacheOnly) self.digest[task] = { status: "error", text: error.message };
       }
     }));
+    if (reader !== this.reader) return;
     if (this.tab === "digest") this.renderDigest();
   }
 

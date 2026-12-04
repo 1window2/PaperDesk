@@ -380,3 +380,49 @@ test('a paper imported before the settings load waits for them',async()=>{
   started();await done;
   assert.deepEqual(seen,['a']);
 });
+
+// ---- review fixes and reading features ----
+const { crossReferences }=await import('../../src/paperdesk/web/static/js/translation.js');
+const { sectionFamily }=await import('../../src/paperdesk/web/static/js/layout.js');
+const { arrangeDocuments, parseTags }=await import('../../src/paperdesk/web/static/js/library.js');
+const { pageRect }=await import('../../src/paperdesk/web/static/js/links.js');
+const { mathSpans }=await import('../../src/paperdesk/web/static/js/markdown.js');
+
+test('brackets and equation words inside inline math are not cross-references',()=>{
+  const labels=text=>crossReferences(text).map(m=>m[0]);
+  assert.deepEqual(labels('값은 $\\alpha \\in [0, 1]$ 범위이고 [12]를 따른다.'),['[12]']);
+  assert.deepEqual(labels('식 (3)과 표 2를 보라.'),['식 (3)','표 2']);
+  assert.deepEqual(labels('Eq. $(4)$ holds.'),['Eq. $(4)$']);  // a reference that covers a whole formula is kept
+  assert.deepEqual(mathSpans('costs $0.10 input, $0.50 output and $x$'),[[36,39]]);
+});
+
+test('Korean words ending in 식 or 표 are not equation or table references',()=>{
+  assert.deepEqual(crossReferences('이 방식 2와 지표 2, 대표 3은 참조가 아니다.'),[]);
+  assert.equal(crossReferences('그림 2와 수식 3')[1][3],'수식');
+});
+
+test('a section includes its subsections, not the next section',()=>{
+  const sections=[{id:'s1',level:1},{id:'s2',level:2},{id:'s3',level:3},{id:'s4',level:1},{id:'s5',level:2}];
+  assert.deepEqual([...sectionFamily(sections,'s1')],['s1','s2','s3']);
+  assert.deepEqual([...sectionFamily(sections,'s2')],['s2','s3']);
+  assert.deepEqual([...sectionFamily(sections,'s4')],['s4','s5']);
+  assert.deepEqual([...sectionFamily(sections,'missing')],['missing']);
+});
+
+test('library filters by status and tag and sorts',()=>{
+  const docs=[{id:'a',title:'Beta',year:'2019',created_at:'2026-01-02',status:'read',tags:['NLP']},
+              {id:'b',title:'alpha',year:'',created_at:'2026-01-03',tags:[]},
+              {id:'c',title:'Gamma',year:'2023',created_at:'2026-01-01',status:'reading',tags:['nlp','vision']}];
+  const ids=o=>arrangeDocuments(docs,o).map(d=>d.id);
+  assert.deepEqual(ids({}),['a','b','c']);  // recent: the server's order
+  assert.deepEqual(ids({status:'unread'}),['b']);  // no status yet means unread
+  assert.deepEqual(ids({tag:'NLP'}),['a','c']);  // tags ignore case
+  assert.deepEqual(ids({sort:'year'}),['c','a','b']);
+  assert.deepEqual(ids({sort:'added'}),['b','a','c']);
+  assert.deepEqual(parseTags(' graph, NLP,, Graph ,  to  read '),['graph','NLP','to read']);
+});
+
+test('PDF link rectangles become page fractions',()=>{
+  const viewport={width:600,height:800,convertToViewportRectangle:([x1,y1,x2,y2])=>[x1,800-y1,x2,800-y2]};
+  assert.deepEqual(pageRect([60,720,300,760],viewport),[0.1,0.05,0.5,0.1]);
+});

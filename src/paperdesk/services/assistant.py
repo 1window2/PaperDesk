@@ -19,10 +19,12 @@ MAX_IMAGE_BYTES = 6 * 1024 * 1024
 class AssistantService:
     """Runs reading tasks on whichever provider is active, caching identical requests locally."""
 
-    def __init__(self, *, active_provider: Callable[[], AIProvider | None], prompts: PromptBuilder, cache: CompletionCache) -> None:
+    def __init__(self, *, active_provider: Callable[[], AIProvider | None], prompts: PromptBuilder, cache: CompletionCache,
+                 glossary: Callable[[str, str], list[tuple[str, str]]] | None = None) -> None:
         self._active_provider = active_provider
         self._prompts = prompts
         self._cache = cache
+        self._glossary = glossary  # (language, text) -> the user's fixed renderings of terms found in the text
 
     @staticmethod
     def _validate(request: AssistRequest) -> None:
@@ -32,6 +34,11 @@ class AssistantService:
             raise InvalidInput(_("한 번에 보내기에는 글이 너무 길어요. 범위를 줄여 주세요."))
         if len(request.images) > MAX_IMAGES or any(len(i.data) > MAX_IMAGE_BYTES for i in request.images):
             raise InvalidInput(_("이미지가 너무 커요."))
+
+    def _terms(self, request: AssistRequest) -> list[tuple[str, str]]:
+        if self._glossary is None or request.task == AssistTask.CLASSIFY:
+            return []
+        return self._glossary(request.target_language, "\n".join((request.text, request.context, request.question)))
 
     @staticmethod
     def _key(provider: AIProvider, prompt) -> str:
@@ -49,7 +56,8 @@ class AssistantService:
             if cache_only:
                 return None
             raise ProviderUnavailable(_("AI가 연결되지 않았어요. 설정에서 사용할 AI를 고르세요."))
-        prompt = self._prompts.build(request, images_supported=provider.supports_images)
+        terms = self._terms(request)
+        prompt = self._prompts.build(request, images_supported=provider.supports_images, glossary=terms)
         key = self._key(provider, prompt)
         # Structured translations have their own validated, per-block storage. Never reuse raw responses.
         # A folder choice is acted on once; caching it would also repeat an unusable reply on every retry.
@@ -78,7 +86,7 @@ class AssistantService:
             if emitted or not prompt.images:
                 raise
             # Text-only local models (e.g. an Ollama model without vision) reject images: retry with text alone.
-            prompt = self._prompts.build(request, images_supported=False)
+            prompt = self._prompts.build(request, images_supported=False, glossary=terms)
             completion = complete(prompt)
         if use_cache:
             self._cache.put(key, completion.text)

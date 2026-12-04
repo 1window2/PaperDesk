@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from ..domain.errors import InvalidInput
+from ..domain.errors import InvalidInput, ReaderError
 from ..domain.models import AssistRequest, AssistTask, PaperMetadata
 from ..ports.repositories import CompletionCache
 from ..ports.scholarly import ScholarlyIndex
@@ -24,7 +24,7 @@ class ReferenceNoteService:
         self._cache = cache
         self._parser = parser or ReferenceParser()
 
-    def metadata(self, citation: str) -> PaperMetadata | None:
+    def metadata(self, citation: str, *, cache_only: bool = False) -> PaperMetadata | None:
         text = clean_citation(citation)
         if len(text) < 8 or len(text) > 2000:
             raise InvalidInput(_("참고문헌 형식이 올바르지 않아요."))
@@ -33,13 +33,18 @@ class ReferenceNoteService:
         if saved is not None:
             data = json.loads(saved)
             return PaperMetadata(**data) if data else None
+        if cache_only:
+            return None
         parsed = self._parser.parse(text)
-        found = self._index.lookup(title=parsed.title, arxiv_id=parsed.arxiv_id, doi=parsed.doi, year=parsed.year)
+        try:
+            found = self._index.lookup(title=parsed.title, arxiv_id=parsed.arxiv_id, doi=parsed.doi, year=parsed.year)
+        except ReaderError:
+            return None  # offline or rate limited: answer from the title this time, look it up again next time
         self._cache.put(key, json.dumps(found.to_dict() if found else None, ensure_ascii=False))
         return found
 
     def explain(self, citation: str, *, language: str, cache_only: bool = False) -> dict:
-        found = self.metadata(citation)
+        found = self.metadata(citation, cache_only=cache_only)
         parsed = self._parser.parse(citation)
         if found:
             material = f"Title: {found.title}\nAuthors: {found.authors}\nYear: {found.year}\nVenue: {found.venue}\nAbstract: {found.abstract or '(none)'}"

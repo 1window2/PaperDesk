@@ -67,8 +67,7 @@ class TranslationJobs:
                 for job in self.repository.list(doc_id)]
 
     def summaries(self, language: str) -> list[dict]:
-        return [{k: job[k] for k in ('id', 'doc_id', 'state', 'completed', 'total', 'error')}
-                for job in self.repository.list() if job['payload']['language'] == language]
+        return self.repository.summaries(language)
 
     def create(self, doc_id: str, data: dict) -> dict:
         self.library.get(doc_id)

@@ -39,6 +39,10 @@ class OrganizerService:
         folder_id = str(choice.get("folder_id") or "").strip()
         name = " ".join(str(choice.get("new_folder") or "").split())[:MAX_NEW_NAME]
         with self._lock:
+            # The AI takes seconds: the user may have put the paper in a folder meanwhile. Their choice wins.
+            current = self._library.get(doc_id)
+            if current.folder_id is not None:
+                return {"document": current.to_dict(), "folder": None, "created": False}
             folders = self._folders.list()
             folder = next((f for f in folders if f.id == folder_id), None)
             if folder is None and name:

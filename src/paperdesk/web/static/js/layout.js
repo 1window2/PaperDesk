@@ -479,6 +479,15 @@ function sectionNumber(text) {
 }
 
 // Docling supplies semantic boundaries and reading order; PDF.js supplies rendering and text selection.
+// A section and the subsections under it: the sections after it until one at its level or higher.
+export function sectionFamily(sections, id) {
+  var at = sections.findIndex(function (s) { return s.id === id; });
+  if (at < 0) return new Set([id]);
+  var family = new Set([id]), level = sections[at].level || 1;
+  for (var i = at + 1; i < sections.length && (sections[i].level || 1) > level; i++) family.add(sections[i].id);
+  return family;
+}
+
 export function analyzeDocling(pages, layout) {
   var source = analyzeDocument(pages), doc = { body: source.body, pages: [], blocks: [], regions: [], equations: [], sections: [], engine: "docling" };
   layout.pages.forEach(function (page) {

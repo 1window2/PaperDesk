@@ -9,7 +9,8 @@ export class Router extends EventTarget {
 
   get route() {
     var url = new URL(location.href), q = url.searchParams;
-    if (url.pathname === "/reader") return { name: "reader", id: q.get("id"), page: parseInt(q.get("page") || "1", 10) };
+    // page: null when the link names none (the reader then reopens where the paper was left)
+    if (url.pathname === "/reader") return { name: "reader", id: q.get("id"), page: parseInt(q.get("page"), 10) || null };
     if (url.pathname === "/settings") return { name: "settings", section: q.get("section") };
     return { name: "library", scope: q.get("folder") || "all", query: q.get("q") || "" };
   }

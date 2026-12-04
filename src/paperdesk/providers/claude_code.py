@@ -44,11 +44,18 @@ class ClaudeCodeProvider(CliProvider):
         return False, _("Claude Code에 로그인되어 있지 않아요. 터미널에서 'claude'를 실행해 /login 하세요.")
 
     def build_command(self, path: str, prompt: Prompt, workdir: Path) -> list[str]:
+        # Paper text is untrusted input. Like the Codex path, run with no tools at all: no built-in tools, none of the
+        # user's MCP servers (--strict-mcp-config without --mcp-config loads zero servers) and none of their hooks.
+        # The settings go in a file: a quote in an argument would stop a Windows npm .cmd shim (transport.unsafe_for_cmd).
+        settings = workdir / "paperdesk-settings.json"
+        settings.write_text('{"disableAllHooks": true}', encoding="utf-8")
         argv = [
             path, "-p",
             "--output-format", "json",
             "--no-session-persistence",
             "--tools", "",
+            "--strict-mcp-config",
+            "--settings", str(settings),
             "--system-prompt", prompt.system,
         ]
         if self.model:

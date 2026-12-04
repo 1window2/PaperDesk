@@ -13,9 +13,12 @@ from paperdesk.providers.registry import default_registry
 from .fixtures import DemoProvider
 
 
-# Turns a current library database into a real version-3 one (before conversations, preferences, jobs and paper details).
-DOWNGRADE_TO_V3 = ("".join(f"ALTER TABLE documents DROP COLUMN {column}; " for column in
-                           ("authors", "year", "venue", "doi", "arxiv_id", "field", "info_checked_at"))
+# Turns a current library database into a real version-3 one (before conversations, preferences, jobs, paper details,
+# reading state and the glossary).
+DOWNGRADE_TO_V3 = ("DROP TABLE glossary; "
+                   + "".join(f"ALTER TABLE documents DROP COLUMN {column}; " for column in
+                           ("authors", "year", "venue", "doi", "arxiv_id", "field", "info_checked_at",
+                            "last_page", "status", "starred", "tags"))
                    + "DROP TABLE translation_jobs; DROP TABLE conversations; DROP TABLE preferences; PRAGMA user_version = 3;")
 
 

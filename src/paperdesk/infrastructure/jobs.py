@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import sqlite3
 
@@ -43,6 +45,13 @@ class SqliteTranslationJobs(TranslationJobRepository):
             rows = db.execute('SELECT * FROM translation_jobs ' + ('WHERE doc_id=? ' if doc_id else '') +
                               'ORDER BY created_at', (doc_id,) if doc_id else ()).fetchall()
             return [self._job(row) for row in rows]
+
+    def summaries(self, language: str) -> list[dict]:
+        """Progress of every job in one language, without decoding payloads (which hold the paragraphs' text)."""
+        with self.database.connect() as db:
+            rows = db.execute("SELECT id, doc_id, state, completed, total, error FROM translation_jobs "
+                              "WHERE json_extract(payload, '$.language') = ? ORDER BY created_at", (language,)).fetchall()
+            return [dict(row) for row in rows]
 
     def transition(self, job_id: str, before: tuple[str, ...], state: str, **changes) -> bool:
         if not set(changes) <= {'completed', 'error', 'payload'}:

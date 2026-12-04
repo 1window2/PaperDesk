@@ -35,7 +35,8 @@ class McpTool(ABC):
 
 class ListPapersTool(McpTool):
     name = "list_papers"
-    description = "List papers in the user's PaperDesk library with their folder path and whether text is available."
+    description = ("List papers in the user's PaperDesk library with their folder path, whether text is available, "
+                   "reading status (unread, reading, read), star and tags.")
     input_schema = {"type": "object", "properties": {"folder": {"type": "string", "description": "Optional folder name filter"}}}
 
     def call(self, arguments: dict) -> str:
@@ -55,7 +56,8 @@ class ListPapersTool(McpTool):
             if wanted and wanted not in where.casefold():
                 continue
             rows.append({"id": doc.id, "title": doc.title, "folder": where, "pages": doc.page_count,
-                         "text_available": doc.text_pages > 0})
+                         "text_available": doc.text_pages > 0, "status": doc.status, "starred": doc.starred,
+                         "tags": list(doc.tags)})
         return json.dumps(rows, ensure_ascii=False, indent=1)
 
 

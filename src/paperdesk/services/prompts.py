@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Sequence
 
 from ..domain.errors import InvalidInput
 from ..domain.models import AssistRequest, AssistTask, Prompt
@@ -37,11 +37,14 @@ class PromptBuilder:
             AssistTask.CLASSIFY: self._classify,
         }
 
-    def build(self, request: AssistRequest, *, images_supported: bool = True) -> Prompt:
+    def build(self, request: AssistRequest, *, images_supported: bool = True,
+              glossary: Sequence[tuple[str, str]] = ()) -> Prompt:
         builder = self._builders.get(request.task)
         if builder is None:
             raise InvalidInput(f"지원하지 않는 작업: {request.task}")
         user = builder(request)
+        if glossary:
+            user = self._glossary(request, glossary) + user
         if self._paper(request):
             user = self._paper(request) + user
         schema = None
@@ -57,6 +60,12 @@ class PromptBuilder:
         if request.images and not images_supported:
             return Prompt(BASE.format(language=request.target_language), user + NO_IMAGE_NOTE, response_schema=schema)
         return Prompt(BASE.format(language=request.target_language), user, request.images, schema)
+
+    @staticmethod
+    def _glossary(request: AssistRequest, entries: Sequence[tuple[str, str]]) -> str:
+        lines = "\n".join(f"- {term} → {rendering}" for term, rendering in entries)
+        return (f"The reader's glossary. Whenever one of these terms appears, render it in {request.target_language} "
+                f"exactly as given:\n<glossary>\n{lines}\n</glossary>\n\n")
 
     @staticmethod
     def _paper(request: AssistRequest) -> str:

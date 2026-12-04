@@ -3,10 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
 
+from ..domain.errors import NotFound
 from ..infrastructure.docling_worker import VERSION
 LAYOUT_REVISION = 1
 
@@ -87,6 +89,15 @@ class LayoutAnalysis:
         doc = self.library.get(doc_id)
         return self.paths.root / "layout-cache" / (doc.sha256 + "-docling-" + VERSION + "-" + str(LAYOUT_REVISION))
 
+    def discard(self, document):
+        """A deleted paper's analysis holds its full text: remove it, for every parser version."""
+        with self._lock:
+            self._states.pop(document.id, None)
+        cache = self.paths.root / "layout-cache"
+        if cache.is_dir():
+            for folder in cache.glob(document.sha256 + "-docling-*"):
+                shutil.rmtree(folder, ignore_errors=True)
+
     def status(self, doc_id):
         directory = self._directory(doc_id)
         cache = directory / "layout.json"
@@ -147,6 +158,12 @@ class LayoutAnalysis:
             temporary = directory / "layout.tmp"
             temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
             temporary.replace(directory / "layout.json")
+            try:
+                self.library.get(doc_id)
+            except NotFound:  # deleted while it was analysed
+                shutil.rmtree(directory, ignore_errors=True)
+                self._states.pop(doc_id, None)
+                return
             self._states[doc_id] = {"state": "completed"}
         except Exception:
             self._states[doc_id] = {"state": "failed", "error": "analysis_failed"}

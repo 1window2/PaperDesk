@@ -1,6 +1,6 @@
 import { confirmDialog, h, icon, menuAt, toast } from "./ui.js";
-import { compact } from "./layout.js";
-import { renderInlineMath } from "./markdown.js";
+import { compact, sectionFamily } from "./layout.js";
+import { mathSpans, renderInlineMath } from "./markdown.js";
 import { AUTHOR_CITE, NUMERIC_CITE } from "./references.js";
 import { drawRects, rectContains } from "./textmap.js";
 import { t } from "./i18n.js";
@@ -8,11 +8,25 @@ import { t } from "./i18n.js";
 var PAGE_MODES = [["compare", "원본과 번역 페이지"], ["translated", "번역만 보기"]];
 var MODES = [["side", "나란히"], ["over", "원문 위에"], ...PAGE_MODES, ["off", "번역 숨기기"]];
 // Cross-reference words in every UI/answer language we ship (ko, en, ja, zh).
-var VISUAL_REF = /(그림|표|알고리즘|アルゴリズム|算法|図|图|表|Figures?|Figs?\.|Tables?|Tabs?\.|Algorithms?|Alg\.)\s*(\d+|[A-Z]\.\d+)|(수식|식|数式|公式|方程|式|Eqs?\.|Equations?)\s*(?:\\\(|\$)?\s*[\(（]?(\d+[a-z]?|[A-Z]\.\d+)[\)）]?\s*(?:\\\)|\$)?/;
+// Not after a Hangul syllable: "방식 2" (method 2) and "지표 2" (metric 2) are words, not Equation 2 or Table 2.
+var VISUAL_REF = /(?<![가-힣])(?:(그림|표|알고리즘|アルゴリズム|算法|図|图|表|Figures?|Figs?\.|Tables?|Tabs?\.|Algorithms?|Alg\.)\s*(\d+|[A-Z]\.\d+)|(수식|식|数式|公式|方程|式|Eqs?\.|Equations?)\s*(?:\\\(|\$)?\s*[\(（]?(\d+[a-z]?|[A-Z]\.\d+)[\)）]?\s*(?:\\\)|\$)?)/;
 var XREF = new RegExp([VISUAL_REF.source, NUMERIC_CITE.source, AUTHOR_CITE.source].join("|"), "g");
 var XREF_TABLE = /^(표|表|Tab)/i, XREF_ALGORITHM = /^(알고리즘|アルゴリズム|算法|Alg)/i;
 
 export function showsTranslatedPage(mode) { return mode === "compare" || mode === "translated"; }
+
+// Cross-reference matches to link in a translation, skipping any that start inside inline math or end part-way into it
+// (so "$\alpha \in [0, 1]$" stays a formula instead of a citation of [0, 1]).
+export function crossReferences(text) {
+  var spans = mathSpans(text), out = [], match;
+  XREF.lastIndex = 0;
+  while ((match = XREF.exec(text))) {
+    var start = match.index, end = start + match[0].length;
+    if (spans.some(function (s) { return (start > s[0] && start < s[1]) || (start <= s[0] && end > s[0] && end < s[1]); })) continue;
+    out.push(match);
+  }
+  return out;
+}
 
 // Body translation: cards beside (or over) the PDF, sentence-to-sentence linking, magnifier per paragraph,
 // section and whole-paper translation through a queue.
@@ -190,7 +204,8 @@ export class TranslationController {
   }
 
   translateSection(sectionId) {
-    var blocks = this.analysis.blocks.filter(function (b) { return b.translatable && b.sectionId === sectionId; });
+    var family = sectionFamily(this.analysis.sections, sectionId);  // "3 Method" includes 3.1, 3.2, …
+    var blocks = this.analysis.blocks.filter(function (b) { return b.translatable && family.has(b.sectionId); });
     this.enqueue(blocks);
   }
 
@@ -457,9 +472,9 @@ export class TranslationController {
   }
 
   linkText(text) {
-    var span = document.createDocumentFragment(), last = 0, match;
-    XREF.lastIndex = 0;
-    while ((match = XREF.exec(text))) {
+    var span = document.createDocumentFragment(), last = 0, matches = crossReferences(text);
+    for (var m = 0; m < matches.length; m++) {
+      var match = matches[m];
       var author = match[6] && this.reader.references?.authorEntry(match[6], match[7]);
       if (match[6] && !author) continue;
       span.append(renderInlineMath(text.slice(last, match.index), function (part) { return document.createTextNode(part); }));

@@ -62,6 +62,7 @@ export class LibraryStore extends EventTarget {
       return this.documents.filter(function (d) { return d.last_opened_at; })
         .sort(function (a, b) { return b.last_opened_at.localeCompare(a.last_opened_at); }).slice(0, 30);
     }
+    if (scope === "starred") return this.documents.filter(function (d) { return d.starred; });
     if (scope && scope !== "all") return this.documents.filter(function (d) { return d.folder_id === scope; });
     return this.documents.slice();
   }
@@ -85,6 +86,22 @@ export class LibraryStore extends EventTarget {
   async renameDocument(id, title) { await this.api.patch("/api/documents/" + id, { title: title }); await this.load(); }
   async moveDocument(id, folderId) { await this.api.patch("/api/documents/" + id, { folder_id: folderId || null }); await this.load(); }
   async deleteDocument(id) { await this.api.del("/api/documents/" + id); await this.load(); }
+  // Reading state of one or more papers: { status }, { starred } or { tags }. The list redraws once at the end.
+  async updateDocuments(ids, fields) {
+    try {
+      for (var i = 0; i < ids.length; i++) await this.api.patch("/api/documents/" + ids[i], typeof fields === "function" ? fields(this.document(ids[i])) : fields);
+    } finally { await this.load(); }
+  }
+  async addByIdentifier(identifier, folderId) {
+    var result = await this.api.post("/api/documents/by-identifier", { identifier: identifier, folder_id: folderId || null });
+    await this.load();
+    return result;
+  }
+  tags() {
+    var seen = new Map();
+    this.documents.forEach(function (d) { (d.tags || []).forEach(function (tag) { if (!seen.has(tag.toLowerCase())) seen.set(tag.toLowerCase(), tag); }); });
+    return Array.from(seen.values()).sort(function (a, b) { return a.localeCompare(b); });
+  }
 
   // ---- reading list ----
   findReading(citation) {

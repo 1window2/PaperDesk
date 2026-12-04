@@ -46,13 +46,16 @@ export class Navigator {
   refreshSections() { if (!this.drawer.hidden && this.tab === "sections") this.render(); }
 
   render() {
-    var self = this;
+    var self = this, oldToc = this.drawer.querySelector(".toc"), tocScroll = oldToc ? oldToc.scrollTop : 0;
     var tabs = h("div", { class: "seg nav-tabs" },
       h("button", { class: this.tab === "sections" ? "on" : "", onclick: function () { self.open("sections"); } }, t("목차")),
       h("button", { class: this.tab === "pages" ? "on" : "", onclick: function () { self.open("pages"); } }, t("쪽")));
     var body = h("div", { class: "nav-body" });
     this.drawer.replaceChildren(h("div", { class: "nav-head" }, tabs, iconButton("close", t("닫기"), function () { self.close(); })), body);
     if (this.tab === "pages") this.renderPages(body); else this.renderSections(body);
+    // Translation progress redraws the table of contents every poll; keep it where the user scrolled.
+    var toc = this.drawer.querySelector(".toc");
+    if (toc) toc.scrollTop = tocScroll;
   }
 
   renderSections(body) {

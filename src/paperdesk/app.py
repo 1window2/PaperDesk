@@ -17,8 +17,9 @@ from .infrastructure.jobs import SqliteTranslationJobs
 from .infrastructure.archives import LibraryArchives, apply_pending_restore, validate_database
 from .domain.errors import InvalidInput
 from .infrastructure.sqlite import (Database, SqliteCompletionCache, SqliteConversationRepository, SqliteDocumentRepository,
-                                    SqliteFolderRepository, SqliteAnnotationRepository, SqlitePageTextRepository,
-                                    SqlitePreferenceRepository, SqliteReadingListRepository, SqliteTranslationRepository)
+                                    SqliteFolderRepository, SqliteAnnotationRepository, SqliteGlossaryRepository,
+                                    SqlitePageTextRepository, SqlitePreferenceRepository, SqliteReadingListRepository,
+                                    SqliteTranslationRepository)
 from .platforms import Platform, current_platform
 from .ports.ai import CommandRunner, HttpClient
 from .ports.downloads import FileDownloader
@@ -41,6 +42,8 @@ from .services.jobs import TranslationJobs
 from .services.layout import LayoutAnalysis
 from .services.organizer import OrganizerService
 from .services.paper_info import PaperInfoService
+from .services.fetch import PaperFetchService
+from .services.glossary import GlossaryService
 
 
 @dataclass
@@ -63,6 +66,8 @@ class Application:
     analysis: LayoutAnalysis
     paper_info: PaperInfoService
     organizer: OrganizerService
+    fetcher: PaperFetchService
+    glossary: GlossaryService
     restore_failed: bool = False
 
     @classmethod
@@ -101,11 +106,14 @@ class Application:
             http=http or UrllibHttpClient(),
         )
         cache = SqliteCompletionCache(database)
-        assistant = AssistantService(active_provider=settings.active_provider, prompts=PromptBuilder(), cache=cache)
+        glossary = GlossaryService(SqliteGlossaryRepository(database))
+        assistant = AssistantService(active_provider=settings.active_provider, prompts=PromptBuilder(), cache=cache,
+                                     glossary=glossary.matching)
         downloader = downloader or UrllibDownloader()
         indexes = [scholarly] if scholarly else [ArxivIndex(downloader), OpenAlexIndex(downloader)]
         scholarly = scholarly or CompositeIndex(indexes)
-        reading = ReadingListService(SqliteReadingListRepository(database), library, downloader, index=scholarly)
+        fetcher = PaperFetchService(library, downloader, indexes)
+        reading = ReadingListService(SqliteReadingListRepository(database), library, downloader, index=scholarly, fetcher=fetcher)
         annotations = AnnotationService(SqliteAnnotationRepository(database), library)
         translation_repository = SqliteTranslationRepository(database)
         translations = TranslationService(translation_repository, assistant, library,
@@ -118,12 +126,18 @@ class Application:
             if payload['model']:
                 options['model'] = payload['model']
             provider = settings.provider(payload['provider_id'], values=options)
-            worker_assistant = AssistantService(active_provider=lambda: provider, prompts=PromptBuilder(), cache=cache)
+            worker_assistant = AssistantService(active_provider=lambda: provider, prompts=PromptBuilder(), cache=cache,
+                                                glossary=glossary.matching)
             worker = TranslationService(translation_repository, worker_assistant, library,
                                         language=lambda: payload['language'])
             return worker.translate(doc_id, blocks, title=payload['title'], section=payload['section'],
                                     terms=payload['terms'], force=payload['force'])
         jobs = TranslationJobs(SqliteTranslationJobs(database), settings, library, translate_job, runner.close)
-        return cls(paths, platform, library, folders, assistant, settings, reading, annotations, translations, notes,
-                   conversations, preferences, UpdateService(), jobs, LibraryArchives(paths), LayoutAnalysis(paths, library),
-                   PaperInfoService(library, indexes), OrganizerService(library, folders, assistant), restore_failed)
+        analysis = LayoutAnalysis(paths, library)
+        library.on_delete(analysis.discard)
+        return cls(paths=paths, platform=platform, library=library, folders=folders, assistant=assistant, settings=settings,
+                   reading=reading, annotations=annotations, translations=translations, reference_notes=notes,
+                   conversations=conversations, preferences=preferences, updates=UpdateService(), jobs=jobs,
+                   archives=LibraryArchives(paths), analysis=analysis, paper_info=PaperInfoService(library, indexes),
+                   organizer=OrganizerService(library, folders, assistant), fetcher=fetcher, glossary=glossary,
+                   restore_failed=restore_failed)

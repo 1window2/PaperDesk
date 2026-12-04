@@ -7,12 +7,22 @@ function escapeHtml(text) {
 
 var MATH = /(\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60)|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$\$([\s\S]*?)\$\$|\$([^\n$]+?)\$/g;
 
+var INLINE_MATH = /\\\(([\s\S]+?)\\\)|\$([^\n$]+?)\$/g;
+function isPrice(match) { return /^\d[\d,.]*\s+[A-Za-z가-힣]/.test(match[2] || ""); }  // "$0.10 input, $0.50 output"
+
+// [start, end) of every inline formula renderInlineMath would draw.
+export function mathSpans(text) {
+  var spans = [], match, re = new RegExp(INLINE_MATH.source, "g");
+  while ((match = re.exec(String(text || "")))) if (!isPrice(match)) spans.push([match.index, re.lastIndex]);
+  return spans;
+}
+
 // Inline math only (for translation cards): returns a fragment; plain-text parts go through onText.
 export function renderInlineMath(text, onText) {
   var fragment = document.createDocumentFragment(), last = 0, match;
-  var re = /\\\(([\s\S]+?)\\\)|\$([^\n$]+?)\$/g;
+  var re = new RegExp(INLINE_MATH.source, "g");
   while ((match = re.exec(text))) {
-    if (/^\d[\d,.]*\s+[A-Za-z가-힣]/.test(match[2] || "")) continue;
+    if (isPrice(match)) continue;
     fragment.append(onText(text.slice(last, match.index)));
     var span = document.createElement("span");
     span.className = "math";
@@ -41,7 +51,8 @@ export function renderMarkdown(node, source) {
   }).join("");
   var html = window.marked ? window.marked.parse(text, { gfm: true, breaks: true }) : escapeHtml(text).replace(/\n/g, "<br>");
   var clean = window.DOMPurify
-    ? window.DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ["style", "img", "form", "input", "iframe"] })
+    // HTML only: an SVG <a> in an answer has a read-only target (and would navigate the app window when clicked).
+    ? window.DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, USE_PROFILES: { html: true }, FORBID_TAGS: ["style", "img", "form", "input", "iframe"] })
     : document.createTextNode(source || "");
   node.replaceChildren(clean);
   if (formulas.length) {
@@ -68,7 +79,9 @@ export function renderMarkdown(node, source) {
       target.replaceWith(fragment);
     });
   }
-  node.querySelectorAll("a").forEach(function (a) { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+  node.querySelectorAll("a").forEach(function (a) {
+    if (a instanceof HTMLAnchorElement) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+  });
   return node;
 }
 

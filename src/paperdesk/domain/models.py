@@ -42,6 +42,11 @@ class Document:
     arxiv_id: str = ""
     field: str = ""  # the index's research area, e.g. "cs.CL" or "Computer Science / Artificial Intelligence"
     info_checked_at: str | None = None
+    # Reading state, set by the user (status also moves from unread to reading when the paper is first opened).
+    last_page: int = 0           # page to reopen at; 0 = never recorded
+    status: str = "unread"       # unread | reading | read
+    starred: bool = False
+    tags: tuple[str, ...] = ()
 
     def renamed(self, title: str) -> "Document":
         return replace(self, title=title)
@@ -62,7 +67,12 @@ class Document:
                        field=info.field, info_checked_at=at)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        data["tags"] = list(self.tags)
+        return data
+
+
+READ_STATUSES = ("unread", "reading", "read")
 
 
 @dataclass(frozen=True)
@@ -190,6 +200,7 @@ class PaperMetadata:
     arxiv_id: str = ""
     doi: str = ""
     field: str = ""  # research area: arXiv primary category, or OpenAlex "field / subfield"
+    pdf_url: str = ""  # an open-access PDF the index knows of (OpenAlex), if any
 
     def to_dict(self) -> dict:
         return asdict(self)

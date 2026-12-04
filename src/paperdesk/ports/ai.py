@@ -15,7 +15,7 @@ class OptionField:
     """One user setting a provider needs. The settings page renders these without provider-specific code.
 
     kind: "text" | "url" | "path" | "secret". Secret values go to the SecretStore, never to settings.json.
-    env:  optional environment variable that overrides a secret (for example OPENAI_API_KEY).
+    env:  optional environment variable used for a secret when none is saved (for example OPENAI_API_KEY).
     """
 
     key: str
@@ -78,11 +78,17 @@ class ProviderContext:
     def secret_name(self, key: str) -> str:
         return f"{self.provider_id}.{key}"
 
+    def stored_secret(self, option: OptionField) -> str:
+        return (self.secrets.get(self.secret_name(option.key)) or "").strip()
+
+    def env_secret(self, option: OptionField) -> str:
+        return self.environ.get(option.env, "").strip() if option.env else ""
+
     def value(self, option: OptionField) -> str:
         if option.kind == "secret":
-            if option.env and self.environ.get(option.env, "").strip():
-                return self.environ[option.env].strip()
-            return (self.secrets.get(self.secret_name(option.key)) or "").strip()
+            # A key saved in PaperDesk wins: people often keep a different key in ANTHROPIC_API_KEY / OPENAI_API_KEY
+            # for other programs. The environment variable is only the fallback when nothing is saved here.
+            return self.stored_secret(option) or self.env_secret(option)
         return (self.values.get(option.key) or option.default or "").strip()
 
 
@@ -137,8 +143,9 @@ class AIProvider(ABC):
         for item in self.options:
             entry = item.to_dict()
             if item.kind == "secret":
-                entry["has_value"] = bool(self.context.value(item))
-                entry["from_env"] = bool(item.env and self.context.environ.get(item.env, "").strip())
+                stored = bool(self.context.stored_secret(item))
+                entry["has_value"] = stored  # a key saved in PaperDesk (the one used)
+                entry["from_env"] = not stored and bool(self.context.env_secret(item))
             else:
                 entry["value"] = self.context.values.get(item.key, "")
             fields.append(entry)
