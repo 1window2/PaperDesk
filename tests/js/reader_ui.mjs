@@ -432,3 +432,41 @@ test('PDF link rectangles become page fractions',()=>{
   const viewport={width:600,height:800,convertToViewportRectangle:([x1,y1,x2,y2])=>[x1,800-y1,x2,800-y2]};
   assert.deepEqual(pageRect([60,720,300,760],viewport),[0.1,0.05,0.5,0.1]);
 });
+
+test('a failed reading position save is retried on the same page', async (context) => {
+  const { ReaderView } = await import('../../src/paperdesk/web/static/js/reader.js');
+  context.mock.method(console, 'warn', () => {});
+  const pages = [];
+  const reader = Object.assign(Object.create(ReaderView.prototype), {
+    id: 'paper', positionReady: true, doc: { last_page: 1 }, current: 7,
+    app: { api: { async request(method, path, data) {
+      pages.push(data.last_page);
+      if (pages.length === 1) throw Error('temporary failure');
+    } } },
+  });
+  await reader.savePosition();
+  await reader.savePosition();
+  await reader.savePosition();
+  assert.deepEqual(pages, [7, 7]);
+});
+
+test('a newer reading position is saved after the active request completes', async () => {
+  const { ReaderView } = await import('../../src/paperdesk/web/static/js/reader.js');
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const pages = [];
+  const reader = Object.assign(Object.create(ReaderView.prototype), {
+    id: 'paper', positionReady: true, doc: { last_page: 1 }, current: 7,
+    app: { api: { async request(method, path, data) {
+      pages.push(data.last_page);
+      if (pages.length === 1) await pending;
+    } } },
+  });
+  const firstSave = reader.savePosition();
+  reader.current = 1;
+  await reader.savePosition();
+  assert.deepEqual(pages, [7]);
+  finish();
+  await firstSave;
+  assert.deepEqual(pages, [7, 1]);
+});

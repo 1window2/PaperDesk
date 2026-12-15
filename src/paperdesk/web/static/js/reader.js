@@ -423,14 +423,29 @@ export class ReaderView {
   }
 
   // The page to reopen this paper at (saved a moment after the page changes, and when the paper is closed).
-  savePosition() {
-    if (!this.positionReady || !this.alive || !this.doc) return;
+  async savePosition() {
+    if (!this.positionReady || !this.doc) return;
     clearTimeout(this.positionTimer);
+    if (this.positionSaving) {
+      this.positionQueued = true;
+      return;
+    }
     var page = this.current;
-    if (page === this.savedPage || (!this.savedPage && page === (this.doc.last_page || 1))) return;
-    this.savedPage = page;
-    // keepalive: the request survives the window closing
-    this.app.api.request("PATCH", "/api/documents/" + this.id, { last_page: page }, null, true).catch(function (error) { console.warn("reading position", error); });
+    if (page === (this.savedPage || this.doc.last_page || 1)) return;
+    this.positionSaving = true;
+    try {
+      // keepalive lets a request already sent finish after the window closes.
+      await this.app.api.request("PATCH", "/api/documents/" + this.id, { last_page: page }, null, true);
+      this.savedPage = page;
+    } catch (error) {
+      console.warn("reading position", error);
+    } finally {
+      this.positionSaving = false;
+      if (this.positionQueued) {
+        this.positionQueued = false;
+        this.savePosition();
+      }
+    }
   }
 
   goToPage(number, fraction) {

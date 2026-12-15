@@ -55,7 +55,7 @@ class PaperFetchService:
             except (ReaderError, ET.ParseError, ValueError):  # offline, rate limited or an unreadable reply
                 failed = True
                 continue
-            if item is None:
+            if item is None or (doi and item.doi.casefold() != doi.casefold()):
                 continue
             if found is None:
                 found = item
@@ -72,6 +72,8 @@ class PaperFetchService:
                lookup: bool = True) -> tuple[str, PaperMetadata | None]:
         """Where to download the PDF from, and the paper's details if an index knew them.
         lookup=False: a known arXiv number needs no lookup (the caller already has the paper's details)."""
+        if doi:
+            arxiv_id = ""  # A saved arXiv number may have been inferred from the title.
         if not lookup and re.fullmatch(r"\d{4}\.\d{4,5}", arxiv_id or ""):
             return f"https://arxiv.org/pdf/{arxiv_id}", None
         details = self._details(arxiv_id=arxiv_id, doi=doi, title=title)

@@ -8,7 +8,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from difflib import SequenceMatcher
 
-from ..domain.errors import ProviderUnavailable, ReaderError
+from ..domain.errors import NotFound, ProviderUnavailable, ReaderError
 from ..i18n import _
 from ..domain.models import PaperMetadata
 from ..ports.downloads import FileDownloader
@@ -113,10 +113,7 @@ class OpenAlexIndex(ScholarlyIndex):
         if doi:
             try:
                 return self._work(self._get(f"{self.endpoint}/doi:{urllib.parse.quote(doi)}"))
-            except ProviderUnavailable:
-                if len(_norm(title).split()) < 2:
-                    raise  # offline, with no title to search instead: not "no such DOI"
-            except ReaderError:
+            except NotFound:
                 pass  # unknown DOI (HTTP 404): try the title
         if len(_norm(title).split()) < 2:
             return None

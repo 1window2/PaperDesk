@@ -1,12 +1,17 @@
+import io
 import json
+import socket
 import unittest
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
-from paperdesk.domain.errors import InvalidInput, NotFound
+from paperdesk.domain.errors import InvalidInput, NotFound, ProviderUnavailable
+from paperdesk.infrastructure.downloads import UrllibDownloader
 from paperdesk.domain.models import PaperMetadata
 from paperdesk.infrastructure.scholarly import OpenAlexIndex
 from paperdesk.ports.downloads import FileDownloader
 from paperdesk.ports.scholarly import ScholarlyIndex
-from paperdesk.services.fetch import downloadable, parse_identifier
+from paperdesk.services.fetch import PaperFetchService, downloadable, parse_identifier
 
 from .helpers import build_app, make_pdf
 
@@ -50,23 +55,40 @@ class IdentifierTests(unittest.TestCase):
         for url in ("file:///etc/passwd", "http://127.0.0.1:47615/api/library", "http://localhost/x.pdf", "ftp://a/b.pdf", ""):
             self.assertFalse(downloadable(url), url)
 
-    def test_downloads_never_reach_this_computer_or_the_local_network(self):
-        from paperdesk.infrastructure.downloads import UrllibDownloader, public_host
-        for url in ("http://127.0.0.2/x.pdf", "http://[::ffff:127.0.0.1]/x.pdf", "http://10.0.0.5/x.pdf",
-                    "http://192.168.1.1/x.pdf", "http://169.254.169.254/latest", "http://[::1]/x.pdf"):
-            self.assertFalse(public_host(url), url)
-            with self.assertRaises(InvalidInput):
-                UrllibDownloader().download(url, max_bytes=10, timeout=1, public_only=True)
-        self.assertTrue(public_host("https://8.8.8.8/x.pdf"))
-        # A proxy in fake-IP mode (Clash, Surge) answers every name from 198.18.0.0/15: still the public web.
-        self.assertTrue(public_host("http://198.18.0.23/x.pdf"))
-        self.assertTrue(public_host("http://[fdfe:dcba:9876::1]/x.pdf"))
-        self.assertFalse(public_host("http://[fd12:3456::1]/x.pdf"))  # another unique-local network
+    def test_public_download_rejects_nonpublic_addresses_before_connecting(self):
+        downloader = UrllibDownloader()
+        for address in ("127.0.0.2", "[::ffff:127.0.0.1]", "10.0.0.5", "192.168.1.1",
+                        "169.254.169.254", "[::1]", "198.18.0.23", "[fdfe:dcba:9876::1]", "224.0.0.1"):
+            with self.subTest(address=address), patch("socket.socket") as dial:
+                with self.assertRaises(InvalidInput):
+                    downloader.download(f"http://{address}/x.pdf", max_bytes=10, timeout=1, public_only=True)
+                dial.assert_not_called()
+
+    def test_public_download_dials_the_validated_address_for_each_redirect(self):
+        def resolve(host, port, *, type):
+            ip = {"publisher.example": "8.8.8.8", "archive.example": "1.1.1.1"}[host]
+            return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (ip, port))]
+
+        first, second = MagicMock(), MagicMock()
+        first.makefile.return_value = io.BytesIO(
+            b"HTTP/1.1 302 Found\r\nLocation: http://archive.example/x.pdf\r\nContent-Length: 0\r\n\r\n"
+        )
+        second.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n%PDF-")
+        with patch("socket.getaddrinfo", side_effect=resolve) as dns, patch("socket.socket", side_effect=[first, second]):
+            data = UrllibDownloader().download("http://publisher.example/x.pdf", max_bytes=10, timeout=1, public_only=True)
+        self.assertEqual(data, b"%PDF-")
+        self.assertEqual([call.args for call in dns.call_args_list], [("publisher.example", 80), ("archive.example", 80)])
+        first.connect.assert_called_once_with(("8.8.8.8", 80))
+        second.connect.assert_called_once_with(("1.1.1.1", 80))
+        self.assertIn(b"Host: archive.example", second.sendall.call_args.args[0])
+
+    def test_public_download_stops_if_resolution_fails(self):
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror("DNS unavailable")), patch("socket.socket") as dial:
+            with self.assertRaises(ProviderUnavailable):
+                UrllibDownloader().download("https://publisher.example/paper.pdf", max_bytes=10, timeout=1, public_only=True)
+            dial.assert_not_called()
 
     def test_offline_is_not_reported_as_missing(self):
-        from paperdesk.domain.errors import ProviderUnavailable
-        from paperdesk.services.fetch import PaperFetchService
-
         class Offline(ScholarlyIndex):
             def lookup(self, **kwargs):
                 raise ProviderUnavailable("offline")
@@ -79,18 +101,25 @@ class IdentifierTests(unittest.TestCase):
         with self.assertRaises(ProviderUnavailable):  # one index failed and nothing was found: still offline
             PaperFetchService(None, None, [NoMatch(), Offline()]).locate(doi="10.1234/x")
 
-    def test_openalex_tells_offline_from_an_unknown_doi(self):
-        from paperdesk.domain.errors import ProviderUnavailable
+    def test_openalex_tells_temporary_http_errors_from_an_unknown_doi(self):
+        url = "https://api.openalex.org/works/doi:10.1234/x"
+        index = OpenAlexIndex(UrllibDownloader())
+        for status in (429, 503):
+            with patch("urllib.request.urlopen", side_effect=HTTPError(url, status, "", {}, io.BytesIO())):
+                with self.assertRaises(ProviderUnavailable):
+                    index.lookup(title="", doi="10.1234/x")
+        with patch("urllib.request.urlopen", side_effect=HTTPError(url, 404, "", {}, io.BytesIO())):
+            self.assertIsNone(index.lookup(title="", doi="10.1234/x"))
 
-        class Network(FileDownloader):
-            def __init__(self, error):
-                self.error = error
-
-            def download(self, url, *, max_bytes, timeout, public_only=False):
-                raise self.error
-        with self.assertRaises(ProviderUnavailable):
-            OpenAlexIndex(Network(ProviderUnavailable("offline"))).lookup(title="", doi="10.1234/x")
-        self.assertIsNone(OpenAlexIndex(Network(InvalidInput("HTTP 404"))).lookup(title="", doi="10.1234/x"))
+    def test_matching_doi_takes_priority_over_a_saved_arxiv_number_or_title_match(self):
+        title = "An Open Paper"
+        unrelated = PaperMetadata(title=title, abstract="", arxiv_id="2401.12345", doi="10.1234/other")
+        exact = PaperMetadata(title=title, abstract="", doi="10.1234/open", pdf_url="https://oa.org/open.pdf")
+        fetcher = PaperFetchService(None, None, [Index({"10.1234/OPEN": unrelated}), Index({"10.1234/OPEN": exact})])
+        url, details = fetcher.locate(title=title, doi="10.1234/OPEN", arxiv_id="2401.12345", lookup=False)
+        self.assertEqual((url, details), (exact.pdf_url, exact))
+        with self.assertRaises(NotFound):
+            PaperFetchService(None, None, [Index({"10.1234/OPEN": unrelated})]).locate(title=title, doi="10.1234/OPEN")
 
     def test_openalex_reads_the_open_access_pdf(self):
         work = {"display_name": "T", "doi": "https://doi.org/10.1/x", "best_oa_location": {"pdf_url": "https://oa.org/t.pdf"}}
