@@ -42,6 +42,11 @@ class FlakyIndex(ScholarlyIndex):
         return PaperMetadata(title=title, abstract="Real abstract.", authors="A. Vaswani", year="2017", source="arxiv")
 
 
+class FailingIndex(ScholarlyIndex):
+    def lookup(self, **kwargs):
+        raise ProviderUnavailable("rate limited")
+
+
 def registry(*extra):
     found = default_registry()
     for cls in (DemoProvider, *extra):
@@ -76,15 +81,33 @@ class ReviewFixTests(unittest.TestCase):
         self.app.reference_notes.explain("Some other paper title that was never looked up. 2020.", language="Korean", cache_only=True)
         self.assertEqual(FlakyIndex.calls, 2)
 
-    def test_composite_index_raises_only_when_every_index_failed(self):
+    def test_composite_index_raises_when_an_index_failed_and_nothing_was_found(self):
         class Empty(ScholarlyIndex):
             def lookup(self, **kwargs):
                 return None
         FlakyIndex.online = False
         with self.assertRaises(ProviderUnavailable):
             CompositeIndex([FlakyIndex()]).lookup(title="Attention is all you need")
-        self.assertIsNone(CompositeIndex([FlakyIndex(), Empty()]).lookup(title="Attention is all you need"))
+        # arXiv answers "no match" (a journal paper) while OpenAlex is rate limited: unknown yet, not "no such paper"
+        with self.assertRaises(ProviderUnavailable):
+            CompositeIndex([Empty(), FlakyIndex()]).lookup(title="Attention is all you need")
+        self.assertIsNone(CompositeIndex([Empty(), Empty()]).lookup(title="Attention is all you need"))
+        FlakyIndex.online = True  # what one index found is used even if another failed
+        self.assertIsNotNone(CompositeIndex([FlakyIndex(), FailingIndex()]).lookup(title="Attention is all you need"))
         self.tmp = type("T", (), {"cleanup": lambda self: None})()
+
+    def test_reference_is_looked_up_again_after_one_index_failed(self):
+        class NoMatch(ScholarlyIndex):
+            def lookup(self, **kwargs):
+                return None
+        FlakyIndex.online, FlakyIndex.calls = False, 0
+        self.app, self.tmp = build_app(registry=registry(), scholarly=CompositeIndex([NoMatch(), FlakyIndex()]),
+                                       settings_store=MemorySettingsStore(Settings(provider="demo", target_language="Korean")))
+        citation = 'K. He et al. "Deep residual learning for image recognition." CVPR 2016.'
+        self.assertFalse(self.app.reference_notes.explain(citation, language="Korean")["grounded"])
+        FlakyIndex.online = True
+        self.assertTrue(self.app.reference_notes.explain(citation, language="Korean")["grounded"])
+        self.assertEqual(FlakyIndex.calls, 2)
 
     def test_deleting_a_paper_removes_its_layout_analysis(self):
         self.app, self.tmp = build_app()
@@ -107,6 +130,10 @@ class ReviewFixTests(unittest.TestCase):
         hits = self.app.library.search("diffusion", 30)
         self.assertEqual({h["doc_id"] for h in hits}, {long_doc.id, short_doc.id})
         self.assertLessEqual(sum(h["doc_id"] == long_doc.id for h in hits), 3)
+        # the MCP tool keeps every page of one paper, as before
+        from paperdesk.mcp import SearchPapersTool
+        found = json.loads(SearchPapersTool(self.app).call({"query": "diffusion"}))
+        self.assertEqual(len(found), 20)
 
     def test_clearing_a_note_leaves_a_highlight(self):
         self.app, self.tmp = build_app()

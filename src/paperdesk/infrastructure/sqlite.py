@@ -374,9 +374,6 @@ class SqliteTranslationRepository(TranslationRepository):
                         t.provider_id, t.model, t.created_at))
 
 
-PAGES_PER_PAPER = 3  # search hits listed for one paper
-
-
 class SqlitePageTextRepository(PageTextRepository):
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -393,14 +390,14 @@ class SqlitePageTextRepository(PageTextRepository):
                               (doc_id, first, last)).fetchall()
         return [(row["page"], row["text"]) for row in rows]
 
-    def search(self, query: str, limit: int) -> list[tuple[str, int, str]]:
+    def search(self, query: str, limit: int, per_paper: int) -> list[tuple[str, int, str]]:
         needle = query.strip()
         if not needle:
             return []
         escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         with self._db.connect() as db:
-            # At most three pages per paper, so one paper that mentions the words on every page cannot hide the
-            # others; papers read or added most recently come first.
+            # At most per_paper pages of one paper, so one paper that mentions the words on every page cannot hide
+            # the others; papers read or added most recently come first.
             rows = db.execute("""
                 SELECT doc_id, page, text FROM (
                     SELECT p.doc_id, p.page, p.text, COALESCE(d.last_opened_at, d.created_at) AS active,
@@ -408,7 +405,7 @@ class SqlitePageTextRepository(PageTextRepository):
                     FROM page_texts p JOIN documents d ON d.id = p.doc_id
                     WHERE p.text LIKE ? ESCAPE '\\')
                 WHERE hit <= ? ORDER BY active DESC, doc_id, page LIMIT ?""",
-                              (f"%{escaped}%", PAGES_PER_PAPER, limit)).fetchall()
+                              (f"%{escaped}%", per_paper, limit)).fetchall()
         results = []
         for row in rows:
             text = row["text"]

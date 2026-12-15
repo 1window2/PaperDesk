@@ -94,7 +94,8 @@ class SearchPapersTool(McpTool):
     input_schema = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
 
     def call(self, arguments: dict) -> str:
-        return json.dumps(self.app.library.search(str(arguments.get("query", "")), 20), ensure_ascii=False, indent=1)
+        # An agent may want every page of one paper that mentions the words: no per-paper limit, as before.
+        return json.dumps(self.app.library.search(str(arguments.get("query", "")), 20, per_paper=20), ensure_ascii=False, indent=1)
 
 
 class ListReadingListTool(McpTool):

@@ -26,9 +26,9 @@ export class Sidebar {
         if (event.key === "Escape") {
           input.value = "";
           self.searchValue = "";
+          input.blur();  // first: leaving the results redraws the sidebar, which keeps a focused box focused
           // Leave the search results, but never the paper or settings page the user is on.
           if (app.router.route.name === "library" && app.router.route.query) app.search("");
-          input.blur();
         }
       },
       oninput: function () { self.searchValue = input.value; }

@@ -11,6 +11,8 @@ from ..ports.repositories import DocumentRepository, FolderRepository, PageTextR
 from ..ports.storage import BlobStore
 from ..i18n import _
 
+PAGES_PER_PAPER = 3  # search hits the library lists for one paper
+
 MAX_PDF_BYTES = 200 * 1024 * 1024
 MAX_NAME = 120
 MAX_PAPER_TITLE = 300
@@ -288,7 +290,7 @@ class LibraryService:
         end = document.text_pages if last is None else min(last, document.text_pages)
         return self._texts.read(doc_id, max(1, first), end)
 
-    def search(self, query: str, limit: int = 20) -> list[dict]:
+    def search(self, query: str, limit: int = 20, per_paper: int = PAGES_PER_PAPER) -> list[dict]:
         titles = {doc.id: doc.title for doc in self._documents.list()}
         return [{"doc_id": doc_id, "title": titles.get(doc_id, ""), "page": page, "snippet": snippet}
-                for doc_id, page, snippet in self._texts.search(query, limit)]
+                for doc_id, page, snippet in self._texts.search(query, limit, per_paper)]

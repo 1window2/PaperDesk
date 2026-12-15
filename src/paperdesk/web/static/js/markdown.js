@@ -10,10 +10,14 @@ var MATH = /(\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60)|\\\[([\s\S]*?)\\\]|\\\((
 var INLINE_MATH = /\\\(([\s\S]+?)\\\)|\$([^\n$]+?)\$/g;
 function isPrice(match) { return /^\d[\d,.]*\s+[A-Za-z가-힣]/.test(match[2] || ""); }  // "$0.10 input, $0.50 output"
 
-// [start, end) of every inline formula renderInlineMath would draw.
+// [start, end) of the inline formulas in a text, for keeping citations out of them ("$\alpha \in [0, 1]$"). As in TeX
+// and Pandoc, "$ … $" with a space just inside is no formula: "US$ 5 billion [3] with $x$" keeps its citation.
 export function mathSpans(text) {
   var spans = [], match, re = new RegExp(INLINE_MATH.source, "g");
-  while ((match = re.exec(String(text || "")))) if (!isPrice(match)) spans.push([match.index, re.lastIndex]);
+  while ((match = re.exec(String(text || "")))) {
+    if (isPrice(match) || (match[2] !== undefined && /^\s|\s$/.test(match[2]))) continue;
+    spans.push([match.index, re.lastIndex]);
+  }
   return spans;
 }
 

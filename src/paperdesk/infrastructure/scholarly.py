@@ -113,8 +113,11 @@ class OpenAlexIndex(ScholarlyIndex):
         if doi:
             try:
                 return self._work(self._get(f"{self.endpoint}/doi:{urllib.parse.quote(doi)}"))
+            except ProviderUnavailable:
+                if len(_norm(title).split()) < 2:
+                    raise  # offline, with no title to search instead: not "no such DOI"
             except ReaderError:
-                pass
+                pass  # unknown DOI (HTTP 404): try the title
         if len(_norm(title).split()) < 2:
             return None
         data = self._get(f"{self.endpoint}?search={urllib.parse.quote(title)}&per-page=5")
@@ -131,9 +134,10 @@ class CompositeIndex(ScholarlyIndex):
         self._indexes = indexes
 
     def lookup(self, *, title: str, arxiv_id: str = "", doi: str = "", year: str = "") -> PaperMetadata | None:
-        """None means the indexes answered and know no such paper. If every index failed (offline, rate limited),
-        the last error is raised instead, so callers never mistake a failed lookup for a missing paper."""
-        fallback, answered, failure = None, False, None
+        """None means every index answered and none knows the paper. If nothing was found and an index failed (offline,
+        rate limited), its error is raised instead: that index might know it, so callers must not remember "no such
+        paper" (arXiv answering "no match" for a journal paper while OpenAlex is rate limited is the common case)."""
+        fallback, failure = None, None
         for index in self._indexes:
             try:
                 found = index.lookup(title=title, arxiv_id=arxiv_id, doi=doi, year=year)
@@ -144,13 +148,12 @@ class CompositeIndex(ScholarlyIndex):
                 failure = ProviderUnavailable(_("논문 정보 서버의 응답을 읽지 못했어요."))
                 failure.__cause__ = error
                 continue
-            answered = True
             if found and found.abstract:
                 if fallback and fallback.arxiv_id and not found.arxiv_id:
                     return PaperMetadata(**{**found.to_dict(), "arxiv_id": fallback.arxiv_id})
                 return found
             fallback = fallback or found
-        if not answered and failure is not None:
+        if fallback is None and failure is not None:
             raise failure
         return fallback
 

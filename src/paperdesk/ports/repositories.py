@@ -78,8 +78,8 @@ class PageTextRepository(ABC):
         """Return (page_number, text) for 1-based inclusive page numbers."""
 
     @abstractmethod
-    def search(self, query: str, limit: int) -> list[tuple[str, int, str]]:
-        """Return (doc_id, page_number, snippet)."""
+    def search(self, query: str, limit: int, per_paper: int) -> list[tuple[str, int, str]]:
+        """Return (doc_id, page_number, snippet): at most per_paper pages of one paper."""
 
 
 class AnnotationRepository(ABC):

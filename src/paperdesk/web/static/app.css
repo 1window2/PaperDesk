@@ -572,7 +572,6 @@ html[data-theme="dark"] .tsent.active { background: #3074a8; color: #fff; box-sh
 
 /* Links inside the PDF: web links are anchors, in-paper jumps are found by position (see links.js) */
 .page .layer.links { z-index: 3; }
-.page .layer.links .pdf-link { position: absolute; pointer-events: auto; cursor: pointer; border-radius: 2px; }
-.page .layer.links .pdf-link:hover { background: rgba(48, 116, 230, .12); }
+/* Anchors never take the pointer (the text under a link stays selectable); links.js matches clicks to their area. */
+.page .layer.links .pdf-link { position: absolute; pointer-events: none; }
 .pages.over-link .textLayer, .pages.over-link .textLayer span { cursor: pointer; }
-.area-mode .page .layer.links .pdf-link { pointer-events: none; }

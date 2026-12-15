@@ -150,7 +150,8 @@ export class LibraryView {
       tags.length ? select(t("태그"), this.tagFilter, [["", t("모든 태그")]].concat(tags.map(function (x) { return [x, "#" + x]; })),
         function (value) { self.tagFilter = value; self.render(); }) : null,
       h("span", { class: "spacer" }),
-      select(t("정렬"), pref("library_sort", "recent"), SORTS.map(function (s) { return [s[0], t(s[1])]; }),
+      // "Recently opened" is an order in itself
+      this.route.scope === "recent" ? null : select(t("정렬"), pref("library_sort", "recent"), SORTS.map(function (s) { return [s[0], t(s[1])]; }),
         function (value) { setPref("library_sort", value); self.render(); }));
   }
 
@@ -177,7 +178,7 @@ export class LibraryView {
     var app = this.app, store = app.store, self = this;
     var subfolders = folder ? store.children(folder.id) : [];
     var docs = arrangeDocuments(store.documentsIn(this.route.scope),
-      { status: this.statusFilter, tag: this.tagFilter, sort: pref("library_sort", "recent") });
+      { status: this.statusFilter, tag: this.tagFilter, sort: this.route.scope === "recent" ? "recent" : pref("library_sort", "recent") });
     this.rows = new Map();
     var visible = new Set(docs.map(function (d) { return d.id; }));
     this.selected = new Set(Array.from(this.selected).filter(function (id) { return visible.has(id); }));  // never act on hidden rows
@@ -224,7 +225,7 @@ export class LibraryView {
         class: "row" + (details ? " tall" : "") + (self.selected.has(doc.id) ? " selected" : ""), draggable: "true", tabindex: "0",
         onclick: function (event) { self.select(doc.id, event); },
         ondblclick: function () { app.openDocument(doc.id); },
-        onkeydown: function (event) { if (event.key === "Enter") app.openDocument(doc.id); },
+        onkeydown: function (event) { if (event.key === "Enter" && event.target === row) app.openDocument(doc.id); },  // not a star or tag button
         oncontextmenu: function (event) {
           event.preventDefault();
           if (!self.selected.has(doc.id)) self.select(doc.id, {});

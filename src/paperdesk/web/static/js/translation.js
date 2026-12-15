@@ -8,8 +8,9 @@ import { t } from "./i18n.js";
 var PAGE_MODES = [["compare", "원본과 번역 페이지"], ["translated", "번역만 보기"]];
 var MODES = [["side", "나란히"], ["over", "원문 위에"], ...PAGE_MODES, ["off", "번역 숨기기"]];
 // Cross-reference words in every UI/answer language we ship (ko, en, ja, zh).
-// Not after a Hangul syllable: "방식 2" (method 2) and "지표 2" (metric 2) are words, not Equation 2 or Table 2.
-var VISUAL_REF = /(?<![가-힣])(?:(그림|표|알고리즘|アルゴリズム|算法|図|图|表|Figures?|Figs?\.|Tables?|Tabs?\.|Algorithms?|Alg\.)\s*(\d+|[A-Z]\.\d+)|(수식|식|数式|公式|方程|式|Eqs?\.|Equations?)\s*(?:\\\(|\$)?\s*[\(（]?(\d+[a-z]?|[A-Z]\.\d+)[\)）]?\s*(?:\\\)|\$)?)/;
+// A few everyday words end in 식/표 and are no reference: "방식 2" (method 2), "지표 2" (metric 2). Only those, as whole
+// words, are skipped; every other "…식 (2)" ("방정식 (2)", "부등식 (3)", "관계식 (5)") still links to the equation.
+var VISUAL_REF = /(?:(그림|(?<!(?<![가-힣])[지목발대좌투])표|알고리즘|アルゴリズム|算法|図|图|表|Figures?|Figs?\.|Tables?|Tabs?\.|Algorithms?|Alg\.)\s*(\d+|[A-Z]\.\d+)|(수식|(?<!(?<![가-힣])[방형양서지인의약])식|数式|公式|方程|式|Eqs?\.|Equations?)\s*(?:\\\(|\$)?\s*[\(（]?(\d+[a-z]?|[A-Z]\.\d+)[\)）]?\s*(?:\\\)|\$)?)/;
 var XREF = new RegExp([VISUAL_REF.source, NUMERIC_CITE.source, AUTHOR_CITE.source].join("|"), "g");
 var XREF_TABLE = /^(표|表|Tab)/i, XREF_ALGORITHM = /^(알고리즘|アルゴリズム|算法|Alg)/i;
 

@@ -4,7 +4,7 @@ import re
 import uuid
 from typing import Callable
 
-from ..domain.errors import InvalidInput, NotFound
+from ..domain.errors import InvalidInput, NotFound, ReaderError
 from ..domain.models import Document, ReadingItem, utcnow
 from ..ports.downloads import FileDownloader
 from ..ports.repositories import ReadingListRepository
@@ -109,7 +109,10 @@ class ReadingListService:
         item = self.get(item_id)
         if item.arxiv_id or self._index is None:
             return item
-        found = self._index.lookup(title=item.title, doi=item.doi, year=item.year)
+        try:
+            found = self._index.lookup(title=item.title, doi=item.doi, year=item.year)
+        except ReaderError:
+            return item  # offline or rate limited: nothing found this time
         if found and found.arxiv_id:
             item = ReadingItem(**{**item.__dict__, "arxiv_id": found.arxiv_id})
             self._items.update(item)

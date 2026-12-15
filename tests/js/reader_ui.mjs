@@ -394,10 +394,16 @@ test('brackets and equation words inside inline math are not cross-references',(
   assert.deepEqual(labels('식 (3)과 표 2를 보라.'),['식 (3)','표 2']);
   assert.deepEqual(labels('Eq. $(4)$ holds.'),['Eq. $(4)$']);  // a reference that covers a whole formula is kept
   assert.deepEqual(mathSpans('costs $0.10 input, $0.50 output and $x$'),[[36,39]]);
+  // a stray dollar sign never pairs up with a formula's: "US$ 5 … $x$" keeps its citation, as before
+  assert.deepEqual(labels('US$ 5 billion [3] with $x$'),['[3]']);
 });
 
 test('Korean words ending in 식 or 표 are not equation or table references',()=>{
   assert.deepEqual(crossReferences('이 방식 2와 지표 2, 대표 3은 참조가 아니다.'),[]);
+  // every other word ending in 식 is an equation, as before: 방정식 (2), 부등식 (3), 관계식 (5), 정의식 (6)
+  const labels=text=>crossReferences(text).map(m=>m[0]);
+  assert.deepEqual(labels('방정식 (2)에서 부등식 (3)이 성립하고 관계식 (5)와 정의식 (6)을 쓴다.'),['식 (2)','식 (3)','식 (5)','식 (6)']);
+  assert.deepEqual(labels('도표 2와 처리 방식, 식 (1)'),['표 2','식 (1)']);
   assert.equal(crossReferences('그림 2와 수식 3')[1][3],'수식');
 });
 

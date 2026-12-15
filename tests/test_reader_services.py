@@ -149,7 +149,7 @@ class FakeDownloader(FileDownloader):
     def __init__(self, routes):
         self.routes, self.urls = routes, []
 
-    def download(self, url, *, max_bytes, timeout):
+    def download(self, url, *, max_bytes, timeout, public_only=False):
         self.urls.append(url)
         for prefix, body in self.routes.items():
             if url.startswith(prefix):

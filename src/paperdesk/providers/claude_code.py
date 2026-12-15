@@ -9,6 +9,9 @@ from .cli import CliProvider, binary_option
 from ..i18n import _
 
 
+SETTINGS_FILE = "paperdesk-settings.json"  # in the working folder of each run
+
+
 class ClaudeCodeProvider(CliProvider):
     """Runs the user's own, unmodified Claude Code binary in print mode (claude -p).
 
@@ -46,16 +49,16 @@ class ClaudeCodeProvider(CliProvider):
     def build_command(self, path: str, prompt: Prompt, workdir: Path) -> list[str]:
         # Paper text is untrusted input. Like the Codex path, run with no tools at all: no built-in tools, none of the
         # user's MCP servers (--strict-mcp-config without --mcp-config loads zero servers) and none of their hooks.
-        # The settings go in a file: a quote in an argument would stop a Windows npm .cmd shim (transport.unsafe_for_cmd).
-        settings = workdir / "paperdesk-settings.json"
-        settings.write_text('{"disableAllHooks": true}', encoding="utf-8")
+        # The settings go in a file named relative to the working folder the CLI runs in: a quote, or a "(" or "&" in the
+        # temp folder's path (a user name), would stop a Windows npm .cmd shim (transport.unsafe_for_cmd).
+        (workdir / SETTINGS_FILE).write_text('{"disableAllHooks": true}', encoding="utf-8")
         argv = [
             path, "-p",
             "--output-format", "json",
             "--no-session-persistence",
             "--tools", "",
             "--strict-mcp-config",
-            "--settings", str(settings),
+            "--settings", SETTINGS_FILE,
             "--system-prompt", prompt.system,
         ]
         if self.model:

@@ -1,9 +1,11 @@
 import { h } from "./ui.js";
 
-// Links inside the PDF (a reader plugin). Web links become real anchors on the page, which the app window opens in the
-// system browser. Jumps inside the paper (to a section, a reference, a figure) take no space on the page: a click is
-// matched to the link's area, so hovering a linked citation still shows its preview and its text can still be selected.
+// Links inside the PDF (a reader plugin). No link takes the pointer from the page: a click is matched to the link's
+// area, so linked text can still be selected (drag, or double-click on a jump link) and a linked citation still shows its preview on hover.
+// A web link is opened through a real anchor on the page, which the app window opens in the system browser. A jump
+// inside the paper (to a section, a reference, a figure) waits out a double-click, which selects the word instead.
 var SAFE_URL = /^(https?:|mailto:)/i;
+var DOUBLE_CLICK = 300;  // ms
 
 // A PDF rectangle [x1, y1, x2, y2] (points, origin bottom left) as page fractions [left, top, right, bottom].
 export function pageRect(rect, viewport) {
@@ -27,6 +29,7 @@ export class PdfLinks {
     this.reader.pagesEl.removeEventListener("click", this.onClick);
     this.reader.pagesEl.removeEventListener("mousemove", this.onMove);
     cancelAnimationFrame(this.frame);
+    clearTimeout(this.pending);
   }
 
   async onPageRender(state) {
@@ -43,7 +46,7 @@ export class PdfLinks {
       this.byPage.set(state.number, links);
       var layer = state.el.querySelector(".layer.links");
       if (layer) layer.replaceChildren.apply(layer, links.filter(function (l) { return l.url; }).map(function (l) {
-        return h("a", { class: "pdf-link", href: l.url, target: "_blank", rel: "noopener noreferrer", title: l.url,
+        return l.anchor = h("a", { class: "pdf-link", href: l.url, target: "_blank", rel: "noopener noreferrer", title: l.url,
           style: "left:" + l.rect[0] * 100 + "%;top:" + l.rect[1] * 100 + "%;width:" + (l.rect[2] - l.rect[0]) * 100 + "%;height:" + (l.rect[3] - l.rect[1]) * 100 + "%" });
       }));
     } catch (error) {
@@ -52,7 +55,7 @@ export class PdfLinks {
     }
   }
 
-  // The in-paper link under the pointer, or null.
+  // The link under the pointer, or null.
   linkAt(event) {
     var pageEl = event.target.closest && event.target.closest(".page");
     if (!pageEl) return null;
@@ -60,7 +63,7 @@ export class PdfLinks {
     if (!links || !links.length) return null;
     var box = pageEl.getBoundingClientRect();
     var x = (event.clientX - box.left) / box.width, y = (event.clientY - box.top) / box.height;
-    return links.find(function (l) { return l.dest && x >= l.rect[0] && x <= l.rect[2] && y >= l.rect[1] && y <= l.rect[3]; }) || null;
+    return links.find(function (l) { return x >= l.rect[0] && x <= l.rect[2] && y >= l.rect[1] && y <= l.rect[3]; }) || null;
   }
 
   onMove(event) {
@@ -68,19 +71,28 @@ export class PdfLinks {
     var self = this, target = event;
     this.frame = requestAnimationFrame(function () {
       self.frame = 0;
-      var over = !self.reader.area.active && !!self.linkAt(target);
-      self.reader.pagesEl.classList.toggle("over-link", over);
+      var link = self.reader.area.active ? null : self.linkAt(target), url = link && link.url || "";
+      self.reader.pagesEl.classList.toggle("over-link", !!link);
+      if (self.reader.pagesEl.title !== url) self.reader.pagesEl.title = url;  // the anchors take no pointer, so no tooltip of their own
     });
   }
 
   onClick(event) {
-    var reader = this.reader;
-    if (event.defaultPrevented || event.button !== 0 || reader.area.active || !window.getSelection().isCollapsed ||
+    var reader = this.reader, self = this;
+    clearTimeout(this.pending);  // the second click of a double-click: select the word, do not jump
+    if (event.defaultPrevented || event.button !== 0 || event.detail > 1 || reader.area.active || !window.getSelection().isCollapsed ||
         event.target.closest("button, a, input, textarea, .tcol, .layer.over, .layer.ui")) return;
     var link = this.linkAt(event);
     if (!link) return;
     event.preventDefault();
-    this.follow(link.dest).catch(function (error) { console.warn("pdf link", error); });
+    if (link.url) {
+      if (link.anchor && link.anchor.isConnected) link.anchor.click();  // during the click, so the app opens it
+      return;
+    }
+    this.pending = setTimeout(function () {
+      if (!reader.alive || !window.getSelection().isCollapsed) return;
+      self.follow(link.dest).catch(function (error) { console.warn("pdf link", error); });
+    }, DOUBLE_CLICK);
   }
 
   // A destination is a name or [page reference or index, {name: "XYZ" | "FitH" | …}, left, top, …] in PDF points.

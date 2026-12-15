@@ -33,7 +33,7 @@ export class Annotations {
   }
 
   onClick(event) {
-    if (this.reader.area.active || !window.getSelection().isCollapsed || event.target.closest("button, .tcol, .layer.over")) return;
+    if (this.reader.area.active || !window.getSelection().isCollapsed || event.target.closest("a, button, .tcol, .layer.over")) return;
     var page = event.target.closest(".page");
     var annotation = page && this.annotationAt(page, event.clientX, event.clientY);
     if (!annotation) return;

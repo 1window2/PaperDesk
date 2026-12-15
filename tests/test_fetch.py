@@ -23,10 +23,12 @@ class Index(ScholarlyIndex):
 
 class Downloads(FileDownloader):
     def __init__(self, pages):
-        self.pages, self.urls = pages, []
+        self.pages, self.urls, self.checked = pages, [], set()
 
-    def download(self, url, *, max_bytes, timeout):
+    def download(self, url, *, max_bytes, timeout, public_only=False):
         self.urls.append(url)
+        if public_only:
+            self.checked.add(url)
         return self.pages[url]
 
 
@@ -54,8 +56,12 @@ class IdentifierTests(unittest.TestCase):
                     "http://192.168.1.1/x.pdf", "http://169.254.169.254/latest", "http://[::1]/x.pdf"):
             self.assertFalse(public_host(url), url)
             with self.assertRaises(InvalidInput):
-                UrllibDownloader().download(url, max_bytes=10, timeout=1)
+                UrllibDownloader().download(url, max_bytes=10, timeout=1, public_only=True)
         self.assertTrue(public_host("https://8.8.8.8/x.pdf"))
+        # A proxy in fake-IP mode (Clash, Surge) answers every name from 198.18.0.0/15: still the public web.
+        self.assertTrue(public_host("http://198.18.0.23/x.pdf"))
+        self.assertTrue(public_host("http://[fdfe:dcba:9876::1]/x.pdf"))
+        self.assertFalse(public_host("http://[fd12:3456::1]/x.pdf"))  # another unique-local network
 
     def test_offline_is_not_reported_as_missing(self):
         from paperdesk.domain.errors import ProviderUnavailable
@@ -66,6 +72,25 @@ class IdentifierTests(unittest.TestCase):
                 raise ProviderUnavailable("offline")
         with self.assertRaises(ProviderUnavailable):
             PaperFetchService(None, None, [Offline()]).locate(doi="10.1234/x")
+
+        class NoMatch(ScholarlyIndex):  # arXiv knows no journal DOI, and asks nobody to say so
+            def lookup(self, **kwargs):
+                return None
+        with self.assertRaises(ProviderUnavailable):  # one index failed and nothing was found: still offline
+            PaperFetchService(None, None, [NoMatch(), Offline()]).locate(doi="10.1234/x")
+
+    def test_openalex_tells_offline_from_an_unknown_doi(self):
+        from paperdesk.domain.errors import ProviderUnavailable
+
+        class Network(FileDownloader):
+            def __init__(self, error):
+                self.error = error
+
+            def download(self, url, *, max_bytes, timeout, public_only=False):
+                raise self.error
+        with self.assertRaises(ProviderUnavailable):
+            OpenAlexIndex(Network(ProviderUnavailable("offline"))).lookup(title="", doi="10.1234/x")
+        self.assertIsNone(OpenAlexIndex(Network(InvalidInput("HTTP 404"))).lookup(title="", doi="10.1234/x"))
 
     def test_openalex_reads_the_open_access_pdf(self):
         work = {"display_name": "T", "doi": "https://doi.org/10.1/x", "best_oa_location": {"pdf_url": "https://oa.org/t.pdf"}}
@@ -102,6 +127,7 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(created)
         self.assertEqual((document.title, document.year, document.folder_id), ("Attention Is All You Need", "2017", folder.id))
         self.assertIsNotNone(document.info_checked_at)  # no second lookup in the background
+        self.assertNotIn("https://arxiv.org/pdf/1706.03762", self.downloads.checked)  # the app's own arXiv link: as before
         again, created_again = self.app.fetcher.import_identifier("https://arxiv.org/abs/1706.03762")
         self.assertEqual((again.id, created_again), (document.id, False))
 
@@ -109,6 +135,7 @@ class FetchTests(unittest.TestCase):
         document, _ = self.app.fetcher.import_identifier("https://doi.org/10.1234/open")
         self.assertEqual((document.title, document.doi), ("An Open Paper", "10.1234/open"))
         self.assertIn("https://oa.org/open.pdf", self.downloads.urls)
+        self.assertIn("https://oa.org/open.pdf", self.downloads.checked)  # an index's link: checked before downloading
 
     def test_failures_say_what_to_do(self):
         with self.assertRaises(InvalidInput):  # a sign-in page instead of the PDF

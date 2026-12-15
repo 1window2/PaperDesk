@@ -19,10 +19,11 @@ PROMPT = Prompt("SYSTEM", "USER")
 
 class FakeRunner(CommandRunner):
     def __init__(self, result, write_last=None):
-        self.result, self.write_last, self.calls = result, write_last, []
+        self.result, self.write_last, self.calls, self.files = result, write_last, [], {}
 
     def run(self, argv, *, input_text, cwd, timeout):
         self.calls.append((argv, input_text))
+        self.files = {path.name: path.read_text(encoding="utf-8") for path in Path(cwd).iterdir() if path.is_file()}
         if self.write_last is not None:
             Path(cwd, "last-message.txt").write_text(self.write_last, encoding="utf-8")
         return self.result
@@ -109,7 +110,9 @@ class CliProviderTests(unittest.TestCase):
         # none of the user's MCP servers or hooks: paper text is untrusted
         self.assertIn("--strict-mcp-config", argv)
         self.assertNotIn("--mcp-config", argv)
-        self.assertTrue(argv[argv.index("--settings") + 1].endswith("paperdesk-settings.json"))
+        # by a name relative to the working folder: a "(" or "&" in the temp path would stop a Windows .cmd shim
+        self.assertEqual(argv[argv.index("--settings") + 1], "paperdesk-settings.json")
+        self.assertEqual(json.loads(runner.files["paperdesk-settings.json"]), {"disableAllHooks": True})
         self.assertFalse(any('"' in arg for arg in argv[1:-1]), "a quote would stop a Windows npm .cmd shim")
         self.assertEqual(stdin, "USER")
 

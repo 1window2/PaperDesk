@@ -15,7 +15,7 @@ class FakeDownloader(FileDownloader):
     def __init__(self, data):
         self.data, self.urls = data, []
 
-    def download(self, url, *, max_bytes, timeout):
+    def download(self, url, *, max_bytes, timeout, public_only=False):
         self.urls.append(url)
         return self.data
 
@@ -71,6 +71,17 @@ class ReadingListTests(unittest.TestCase):
             item, _ = app.reading.add("Kaiming He et al. Deep residual learning for image recognition. CVPR 2016.")
             with self.assertRaises(InvalidInput):
                 app.reading.fetch_pdf(item.id)
+        finally:
+            tmp.cleanup()
+
+    def test_find_arxiv_offline_leaves_the_item_as_it_was(self):
+        class Offline(ScholarlyIndex):
+            def lookup(self, **kwargs):
+                raise ProviderUnavailable("offline")
+        app, tmp = build_app(downloader=self.downloader, scholarly=Offline())
+        try:
+            item, _ = app.reading.add("Kaiming He et al. Deep residual learning for image recognition. CVPR 2016.")
+            self.assertEqual(app.reading.find_arxiv(item.id).arxiv_id, "")
         finally:
             tmp.cleanup()
 

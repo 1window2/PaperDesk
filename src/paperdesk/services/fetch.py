@@ -46,15 +46,15 @@ class PaperFetchService:
 
     def _details(self, *, arxiv_id: str = "", doi: str = "", title: str = "") -> PaperMetadata | None:
         """The first index's answer, with an arXiv number or PDF link another index adds. A failing index falls through
-        to the next; if every index failed, that is an error (offline), never "no such paper"."""
+        to the next; if nothing was found and an index failed, that is an error (offline), never "no such paper"."""
         found: PaperMetadata | None = None
-        answered = False
+        failed = False
         for index in self._indexes:
             try:
                 item = index.lookup(title=title, arxiv_id=arxiv_id, doi=doi)
             except (ReaderError, ET.ParseError, ValueError):  # offline, rate limited or an unreadable reply
+                failed = True
                 continue
-            answered = True
             if item is None:
                 continue
             if found is None:
@@ -64,7 +64,7 @@ class PaperFetchService:
                                          "pdf_url": found.pdf_url or item.pdf_url, "doi": found.doi or item.doi})
             if found.arxiv_id and found.pdf_url:
                 break
-        if not answered and self._indexes:
+        if found is None and failed:
             raise ProviderUnavailable(_("논문 정보 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."))
         return found
 
@@ -85,7 +85,9 @@ class PaperFetchService:
         raise NotFound(_("공개된 PDF를 찾지 못했어요. 출판사 사이트에서 받아 직접 추가해 주세요."))
 
     def download(self, url: str) -> bytes:
-        data = self._downloader.download(url, max_bytes=MAX_PDF_BYTES, timeout=90)
+        # An arXiv link is the app's own; any other came from an index and must lead to a public web address.
+        own = re.fullmatch(r"https://arxiv\.org/pdf/\d{4}\.\d{4,5}", url) is not None
+        data = self._downloader.download(url, max_bytes=MAX_PDF_BYTES, timeout=90, public_only=not own)
         if not data.startswith(b"%PDF-"):
             raise InvalidInput(_("PDF 대신 웹페이지가 돌아왔어요. 출판사 사이트에서 받아 직접 추가해 주세요."))
         return data
